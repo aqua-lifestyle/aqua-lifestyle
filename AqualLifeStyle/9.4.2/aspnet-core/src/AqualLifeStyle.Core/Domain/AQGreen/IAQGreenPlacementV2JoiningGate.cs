@@ -11,5 +11,10 @@ namespace AqualLifeStyle.Domain.AQGreen
     {
         Task<bool> IsEnabledAsync(int tenantId);
         Task ValidateDestinationAsync(int tenantId, Guid destinationAreaId);
+
+        // The admin command owns and stabilizes actor, applicant and root authority.
+        Task ValidateCompanyAdmissionAsync(int tenantId, int applicantCustomerId, Guid applicantAreaId,
+            int rootCustomerId, Guid rootAreaId) =>
+            throw new InvalidOperationException("Company joining is not commissioned for this runtime.");
     }
 }

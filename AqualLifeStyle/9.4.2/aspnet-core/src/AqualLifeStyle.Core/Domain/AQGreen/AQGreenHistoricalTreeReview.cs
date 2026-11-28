@@ -16,6 +16,12 @@ namespace AqualLifeStyle.Domain.AQGreen
         public string RosterDigest { get; private set; }
         public long? PlacementCountAtOpen { get; private set; }
         public DateTime? ProtectedAt { get; private set; }
+        public DateTime? ConflictProtectedAt { get; private set; }
+        public int? VerifiedMemberCount { get; private set; }
+        public long? RosterBoundBy { get; private set; }
+        public DateTime? RosterBoundAt { get; private set; }
+        public string RosterBindingReason { get; private set; }
+        public int BoundMemberCount => VerifiedMemberCount ?? ExpectedMembers;
         public long? CancelledBy { get; private set; }
         public DateTime? CancelledAt { get; private set; }
         public string CancellationReason { get; private set; }
@@ -24,7 +30,7 @@ namespace AqualLifeStyle.Domain.AQGreen
         private AQGreenHistoricalTreeReview() { }
 
         public AQGreenHistoricalTreeReview(int tenantId, Guid scopeId, string evidenceReference, int expectedMembers,
-            long actor, DateTime now, string rosterDigest, long? placementCountAtOpen)
+            long actor, DateTime now, long placementCountAtOpen, bool precautionary)
         {
             Id = Guid.NewGuid();
             TenantId = tenantId;
@@ -33,15 +39,28 @@ namespace AqualLifeStyle.Domain.AQGreen
             ExpectedMembers = expectedMembers;
             OpenedBy = actor;
             OpenedAt = now;
-            RosterDigest = rosterDigest;
             PlacementCountAtOpen = placementCountAtOpen;
+            if (!precautionary) ConflictProtectedAt = now;
         }
 
-        public void BindRoster(string digest)
+        public void BindRoster(string digest, int verifiedCount, long actor, DateTime now, string reason)
         {
-            if (ClearedAt.HasValue || CancelledAt.HasValue || RosterDigest != null || string.IsNullOrWhiteSpace(digest))
+            if (ClearedAt.HasValue || CancelledAt.HasValue || ProtectedAt.HasValue || RosterDigest != null ||
+                string.IsNullOrWhiteSpace(digest) || verifiedCount is < 1 or > 1000 || actor <= 0 || now < OpenedAt ||
+                string.IsNullOrWhiteSpace(reason) || reason.Length > 500)
                 throw new InvalidOperationException("Invalid historical register binding.");
             RosterDigest = digest;
+            VerifiedMemberCount = verifiedCount;
+            RosterBoundBy = actor;
+            RosterBoundAt = now;
+            RosterBindingReason = reason;
+        }
+
+        public void ProtectConflict(DateTime now)
+        {
+            if (ClearedAt.HasValue || CancelledAt.HasValue || now < OpenedAt)
+                throw new InvalidOperationException("Invalid historical hold protection.");
+            ConflictProtectedAt ??= now;
         }
 
         public void Protect(DateTime now)
@@ -61,7 +80,7 @@ namespace AqualLifeStyle.Domain.AQGreen
 
         public void Cancel(long actor, DateTime now, string reason, string evidenceReference)
         {
-            if (ClearedAt.HasValue || CancelledAt.HasValue || ProtectedAt.HasValue || !PlacementCountAtOpen.HasValue ||
+            if (ClearedAt.HasValue || CancelledAt.HasValue || ProtectedAt.HasValue || ConflictProtectedAt.HasValue || !PlacementCountAtOpen.HasValue ||
                 now < OpenedAt || actor <= 0 || string.IsNullOrWhiteSpace(reason) || string.IsNullOrWhiteSpace(evidenceReference))
                 throw new InvalidOperationException("Invalid historical cancellation.");
             CancelledBy = actor;

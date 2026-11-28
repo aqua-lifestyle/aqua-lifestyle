@@ -53,6 +53,16 @@ Acquisition, recruitment credit and structural placement are separate facts.
 
 ## Remaining verification and release boundaries
 
+- Final-review corrections: company registration checks the locked applicant and
+  root through D10 separately from administrator permissions. Company checkout
+  revalidates the committed destination in a fresh read-committed unit while the
+  Serializable checkout unit retains its locks. The migrated CLEAN_START test
+  uses the real D10 gate for the company registration-to-placement path.
+- Migration 60 preserves the provisional historical count and binds the exact
+  verified register once, with count, actor, time, review reference and reason.
+  Conflict protection survives binding; approval attempts and prior reference or
+  topology writes prevent a change. The local migrated workflow passed a
+  protected 12-to-13 correction, clearance and subsequent allocation.
 - Owner review of `e92ea03` confirmed the missing terminal path for an incomplete
   historical review. The recovery change adds guarded cancellation of a precautionary
   hold and binds clearance to a separately reviewed register's reference-set digest.

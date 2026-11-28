@@ -9,10 +9,13 @@ using AqualLifeStyle.Authorization.Accounts;
 using AqualLifeStyle.Authorization.Accounts.Dto;
 using AqualLifeStyle.Authorization.Users;
 using AqualLifeStyle.Configuration;
+using AqualLifeStyle.Application.Admin.ProgrammeParticipations;
+using AqualLifeStyle.Application.Admin.ProgrammeParticipations.Dto;
 using AqualLifeStyle.Application.ProgrammeParticipations;
 using AqualLifeStyle.Application.ProgrammeParticipations.Dto;
 using AqualLifeStyle.Application.Recruitment;
 using AqualLifeStyle.Domain.AQGreen;
+using AqualLifeStyle.Domain.Areas;
 using AqualLifeStyle.Domain.Onyx;
 using AqualLifeStyle.Domain.Payments;
 using AqualLifeStyle.Payments.Yoco;
@@ -57,7 +60,7 @@ namespace AqualLifeStyle.Web.Tests.Integration
                 await migratedBoundaryUow.CompleteAsync();
             }
             migratedBoundary.SourceSchemaVersion.ShouldBe(currentSchemaDigest);
-            migratedBoundary.SourceSchemaVersion.ShouldBe(AQGreenD10BackendSuccessor.HistoricalReviewCancellationSchemaSha256);
+            migratedBoundary.SourceSchemaVersion.ShouldBe(AQGreenD10BackendSuccessor.VerifiedHistoricalCountSchemaSha256);
             var area=await UsingDbContextAsync(async c=>await (from a in c.AreaAdminAssignments join r in c.Areas
                 on a.AreaId equals r.Id where a.TenantId==1 && a.UserId==AbpSession.UserId && !a.RevokedAt.HasValue && r.IsActive select r.Id).FirstAsync());
             var (x,clean)=AQGreenCleanStartCommissioningTests.Create();var config=AQGreenD10SyntheticEvidence.Configuration();
@@ -457,10 +460,64 @@ namespace AqualLifeStyle.Web.Tests.Integration
                 (await c.YocoWebhookReceipts.CountAsync(r=>r.EventId=="SYNTHETIC-RETIRED-EVENT")).ShouldBe(1);
                 (await c.AQGreenJoiningCheckouts.SingleAsync(p=>p.ProviderCheckoutId=="SYNTHETIC-RETIRED-CHECKOUT")).PaymentId.ShouldBe(oldPaymentId);
             });
-            File.WriteAllText(Path.Combine(Environment.GetEnvironmentVariable("REPRO_MARKER_DIR"),"clean-start-commissioning.ran"),
-                "PostgreSQL: immutable reset and Host-root evidence; production preflight rejects pending migrations; the current, pinned schema is applied before synthetic commissioning; restart succeeds on the exact commissioned schema; two explicit customer roots plus six invited members per root preserve isolated five-wide spillover, payment/Area approval, rollback denial on occupied intent, and zero commission rows; synthetic provider only.");
+            await VerifyCompanyJoiningThroughD10Async(area, root, children[0]);
+             File.WriteAllText(Path.Combine(Environment.GetEnvironmentVariable("REPRO_MARKER_DIR"),"clean-start-commissioning.ran"),
+                 "PostgreSQL: immutable reset and Host-root evidence; pinned schema and restart; independent roots and invitations; real D10 company applicant and destination validation, consent, synthetic checkout/payment/replay, Area approval and five-wide spillover; synthetic provider only.");
             }
             finally { if(businessLease!=null)await businessLease.DisposeAsync(); }
+        }
+
+        private async Task VerifyCompanyJoiningThroughD10Async(Guid area, ParticipantFixture root, ParticipantFixture firstChild)
+        {
+            Resolve<IAQGreenPlacementV2JoiningGate>().ShouldBeOfType<AQGreenD10JoiningGate>();
+            LoginAsHostAdmin();
+            var outsideArea = await UsingDbContextAsync(async c =>
+            {
+                var outside = Area.Create(1, "D10OUTSIDE", "Synthetic Area outside D10 scope");
+                c.Areas.Add(outside);
+                await c.SaveChangesAsync();
+                return outside.Id;
+            });
+            var outsideApplicant = await SeedLeanMemberIdentityAsync(outsideArea, "company-outside-D10");
+            var applicant = await SeedLeanMemberIdentityAsync(area, "company-inside-D10");
+            var scope = await UsingDbContextAsync(c => c.AQGreenNetworkPlacements.Where(p => p.ParticipantId == root.ParticipationId)
+                .Select(p => p.PlacementTreeScopeId).SingleAsync());
+            var command = new RegisterAQGreenCompanyAdmissionInput { TenantId = 1, CustomerId = outsideApplicant.CustomerId,
+                ScopeId = scope, AcquisitionEvidence = "synthetic D10 company recruitment register" };
+            var admin = Resolve<IAdminProgrammeParticipationAppService>();
+            (await Should.ThrowAsync<InvalidOperationException>(() => admin.RegisterAQGreenCompanyAdmissionAsync(command)))
+                .Message.ShouldBe("D10_AREA_OUTSIDE_AUTHORIZED_SCOPE");
+            command.CustomerId = applicant.CustomerId;
+            using (AbpSession.Use(1, applicant.UserId))
+                await Should.ThrowAsync<Abp.Authorization.AbpAuthorizationException>(() => admin.RegisterAQGreenCompanyAdmissionAsync(command));
+            var id = await admin.RegisterAQGreenCompanyAdmissionAsync(command);
+            (await admin.RegisterAQGreenCompanyAdmissionAsync(command)).ShouldBe(id);
+            applicant = applicant with { ParticipationId = id };
+            using (AbpSession.Use(1, applicant.UserId))
+            {
+                var member = Resolve<IClubMemberProgrammeParticipationAppService>();
+                await Should.ThrowAsync<Abp.UI.UserFriendlyException>(() => member.CreateAQGreenJoiningCheckoutAsync(
+                    new CreateAQGreenJoiningCheckoutInput { Schedule = AQGreenJoiningPaymentSchedule.Full }));
+            }
+            await Should.ThrowAsync<AQGreenPlacementConflictException>(() => ApproveAsync(id));
+            await PaySyntheticAdministratorJoinAsync(applicant, acceptCompany: true);
+            await AssertAwaitingApprovalAsync(id);
+            LoginAsDefaultTenantAdmin();
+            await ApproveAsync(id);
+            await ApproveAsync(id);
+            await UsingDbContextAsync(async c =>
+            {
+                var placement = await c.AQGreenNetworkPlacements.SingleAsync(p => p.ParticipantId == id);
+                placement.PlacementTreeScopeId.ShouldBe(scope);
+                placement.PlacementParentParticipantId.ShouldBe(firstChild.ParticipationId);
+                placement.PlacementSlot.ShouldBe(2);
+                var attribution = await c.AQGreenRecruitmentAttributions.SingleAsync(a => a.ParticipantId == id);
+                attribution.CreditedSponsorParticipantId.ShouldBeNull();
+                var consent = await c.AQGreenRecruitmentAttributionConfirmations.SingleAsync(r => r.AttributionId == attribution.Id);
+                consent.ConfirmedByUserId.ShouldBe(applicant.UserId);
+                (await c.EntryParticipations.SingleAsync(p => p.Id == id)).Status.ShouldBe(EntryParticipationStatus.Active);
+                (await c.EntryParticipations.AnyAsync(p => p.CustomerId == outsideApplicant.CustomerId)).ShouldBeFalse();
+            });
         }
 
         private async Task<ParticipantFixture> RegisterCleanStartCustomerAsync(Guid area, string label, bool expectEmptyNetwork=true)

@@ -394,7 +394,7 @@ namespace AqualLifeStyle.Application.ProgrammeParticipations
                 {
                     if (!v2Joining || !customer.AreaId.HasValue)
                         throw new UserFriendlyException("Company registration requires an authorized AQGreen Area and V2 joining.");
-                    await _v2JoiningGate.ValidateDestinationAsync(tenantId, customer.AreaId.Value);
+                    await ValidateCompanyCheckoutDestinationAsync(tenantId, customer.Id, customer.AreaId.Value);
                     var consent = await AttributionConfirmations.FirstOrDefaultAsync(c => c.TenantId == tenantId && c.AttributionId == company.Id);
                     if (consent == null)
                     {
@@ -658,6 +658,24 @@ namespace AqualLifeStyle.Application.ProgrammeParticipations
                 Currency = checkout.Currency,
                 CheckoutUrl = checkout.CheckoutUrl
             };
+
+        private async Task ValidateCompanyCheckoutDestinationAsync(int tenantId, int customerId, Guid areaId)
+        {
+            // Keep the outer customer/checkout locks and Serializable write unit.
+            // D10 must observe the committed Area after the lock wait, before any
+            // consent or checkout writes. Refuse a stale outer snapshot.
+            using var read = _unitOfWorkManager.Begin(new UnitOfWorkOptions { Scope = TransactionScopeOption.RequiresNew,
+                IsTransactional = true, IsolationLevel = IsolationLevel.ReadCommitted });
+            using (_unitOfWorkManager.Current.SetTenantId(tenantId))
+            {
+                var current = await _customerRepository.GetAll().AsNoTracking().SingleOrDefaultAsync(c =>
+                    c.Id == customerId && c.TenantId == tenantId && c.UserId == AbpSession.UserId && c.IsActive);
+                if (current?.AreaId != areaId)
+                    throw new UserFriendlyException("Your Area assignment changed. Reload before starting payment.");
+                await _v2JoiningGate.ValidateDestinationAsync(tenantId, areaId);
+                await read.CompleteAsync();
+            }
+        }
 
         private Task<AQGreenRecruitmentAttribution> FindCompanyRegistrationAsync(EntryParticipation entry) =>
             RecruitmentAttributions.FirstOrDefaultAsync(a => a.TenantId == entry.TenantId && a.ParticipantId == entry.Id &&

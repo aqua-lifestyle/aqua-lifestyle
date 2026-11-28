@@ -1651,6 +1651,9 @@ namespace AqualLifeStyle.Migrations
                     b.Property<long?>("ClearedBy")
                         .HasColumnType("bigint");
 
+                    b.Property<DateTime?>("ConflictProtectedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("EvidenceReference")
                         .IsRequired()
                         .HasMaxLength(128)
@@ -1671,6 +1674,16 @@ namespace AqualLifeStyle.Migrations
                     b.Property<DateTime?>("ProtectedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("RosterBindingReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTime?>("RosterBoundAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("RosterBoundBy")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("RosterDigest")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
@@ -1679,6 +1692,9 @@ namespace AqualLifeStyle.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<int>("TenantId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("VerifiedMemberCount")
                         .HasColumnType("integer");
 
                     b.HasKey("Id");
@@ -1695,6 +1711,8 @@ namespace AqualLifeStyle.Migrations
                             t.HasCheckConstraint("CK_AQGHistory_Cancellation", "(\"PlacementCountAtOpen\" IS NULL OR \"PlacementCountAtOpen\" > 0) AND (\"ProtectedAt\" IS NULL OR \"ProtectedAt\" >= \"OpenedAt\") AND ((\"CancelledAt\" IS NULL AND \"CancelledBy\" IS NULL AND \"CancellationReason\" IS NULL AND \"CancellationEvidenceReference\" IS NULL) OR (\"CancelledAt\" IS NOT NULL AND \"CancelledAt\" >= \"OpenedAt\" AND \"CancelledBy\" IS NOT NULL AND \"CancelledBy\" > 0 AND \"ClearedAt\" IS NULL AND \"ProtectedAt\" IS NULL AND \"PlacementCountAtOpen\" IS NOT NULL AND \"CancellationReason\" IS NOT NULL AND length(trim(\"CancellationReason\")) > 0 AND \"CancellationEvidenceReference\" IS NOT NULL AND length(trim(\"CancellationEvidenceReference\")) > 0))");
 
                             t.HasCheckConstraint("CK_AQGHistory_Review", "\"ExpectedMembers\" BETWEEN 1 AND 1000 AND \"OpenedBy\" > 0 AND ((\"ClearedBy\" IS NULL AND \"ClearedAt\" IS NULL) OR (\"ClearedBy\" IS NOT NULL AND \"ClearedBy\" > 0 AND \"ClearedAt\" IS NOT NULL AND \"ClearedAt\" >= \"OpenedAt\"))");
+
+                            t.HasCheckConstraint("CK_AQGHistory_RosterBinding", "(\"ConflictProtectedAt\" IS NULL OR (\"ConflictProtectedAt\" >= \"OpenedAt\" AND \"CancelledAt\" IS NULL)) AND ((\"VerifiedMemberCount\" IS NULL AND \"RosterBoundBy\" IS NULL AND \"RosterBoundAt\" IS NULL AND \"RosterBindingReason\" IS NULL) OR (\"VerifiedMemberCount\" IS NOT NULL AND \"VerifiedMemberCount\" BETWEEN 1 AND 1000 AND \"RosterDigest\" IS NOT NULL AND \"RosterBoundBy\" IS NOT NULL AND \"RosterBoundBy\" > 0 AND \"RosterBoundAt\" IS NOT NULL AND \"RosterBoundAt\" >= \"OpenedAt\" AND \"RosterBindingReason\" IS NOT NULL AND length(trim(\"RosterBindingReason\")) > 0))");
                         });
                 });
 

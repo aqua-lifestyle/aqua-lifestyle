@@ -58,9 +58,6 @@ namespace AqualLifeStyle.Application.Admin.ProgrammeParticipations
             ValidateRequestedTenant(input.TenantId, "Company registration");
             if (!AbpSession.TenantId.HasValue && !await PermissionChecker.IsGrantedAsync(AquaPermissions.Admin.AllTenants))
                 throw new AbpAuthorizationException("Host company registration requires All Tenants authority.");
-            if (!await CompanyJoiningGate.IsEnabledAsync(input.TenantId))
-                throw Failed("Company registration", "AQGreen V2 joining is not available for this Tenant.");
-
             using var uow = _unitOfWorkManager.Begin(new UnitOfWorkOptions
                 { IsTransactional = true, IsolationLevel = IsolationLevel.ReadCommitted });
             using (DisableAllTenantDataFiltersForHost())
@@ -78,8 +75,7 @@ namespace AqualLifeStyle.Application.Admin.ProgrammeParticipations
                     throw Failed("Company registration", "The Area assignment changed. Reload before proceeding.");
                 await EnsureCanAdministerAreaAsync(customer);
                 await EnsureCanAdministerAreaAsync(root);
-                if (!customer.AreaId.HasValue) throw Failed("Company registration", "Assign an eligible Area before registration.");
-                await CompanyJoiningGate.ValidateDestinationAsync(input.TenantId, customer.AreaId.Value);
+                await CompanyJoiningGate.ValidateCompanyAdmissionAsync(input.TenantId, customer.Id, customerArea, root.Id, rootArea);
                 await _placementTreeLock.AcquireAsync(input.ScopeId);
 
                 var existing = await _entryParticipationRepository.FirstOrDefaultAsync(p =>

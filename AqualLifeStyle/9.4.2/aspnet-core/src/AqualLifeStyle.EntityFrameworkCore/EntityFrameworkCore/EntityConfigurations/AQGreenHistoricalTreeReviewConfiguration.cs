@@ -23,9 +23,16 @@ namespace AqualLifeStyle.EntityFrameworkCore.EntityFrameworkCore.EntityConfigura
                     "\"ClearedAt\" IS NULL AND \"ProtectedAt\" IS NULL AND \"PlacementCountAtOpen\" IS NOT NULL AND " +
                     "\"CancellationReason\" IS NOT NULL AND length(trim(\"CancellationReason\")) > 0 AND " +
                     "\"CancellationEvidenceReference\" IS NOT NULL AND length(trim(\"CancellationEvidenceReference\")) > 0))");
+                t.HasCheckConstraint("CK_AQGHistory_RosterBinding",
+                    "(\"ConflictProtectedAt\" IS NULL OR (\"ConflictProtectedAt\" >= \"OpenedAt\" AND \"CancelledAt\" IS NULL)) AND " +
+                    "((\"VerifiedMemberCount\" IS NULL AND \"RosterBoundBy\" IS NULL AND \"RosterBoundAt\" IS NULL AND \"RosterBindingReason\" IS NULL) OR " +
+                    "(\"VerifiedMemberCount\" IS NOT NULL AND \"VerifiedMemberCount\" BETWEEN 1 AND 1000 AND \"RosterDigest\" IS NOT NULL AND " +
+                    "\"RosterBoundBy\" IS NOT NULL AND \"RosterBoundBy\" > 0 AND \"RosterBoundAt\" IS NOT NULL AND \"RosterBoundAt\" >= \"OpenedAt\" AND " +
+                    "\"RosterBindingReason\" IS NOT NULL AND length(trim(\"RosterBindingReason\")) > 0))");
             });
             b.Property(r => r.EvidenceReference).IsRequired().HasMaxLength(128);
             b.Property(r => r.RosterDigest).HasMaxLength(64);
+            b.Property(r => r.RosterBindingReason).HasMaxLength(500);
             b.Property(r => r.CancellationReason).HasMaxLength(500);
             b.Property(r => r.CancellationEvidenceReference).HasMaxLength(128);
             b.HasAlternateKey(r => new { r.TenantId, r.Id });

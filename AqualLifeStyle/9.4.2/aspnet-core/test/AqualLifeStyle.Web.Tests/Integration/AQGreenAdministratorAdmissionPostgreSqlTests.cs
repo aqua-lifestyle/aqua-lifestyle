@@ -61,9 +61,29 @@ namespace AqualLifeStyle.Web.Tests.Integration
             });
             dates.ActivatedAtUtc = dates.ActivatedAtUtc.AddTicks(-(dates.ActivatedAtUtc.Ticks % 10));
             dates.PlacedAtUtc = dates.ActivatedAtUtc;
+            var historicalRows = new System.Collections.Generic.List<AQGreenHistoricalPlacementInput> { dates };
+            for (var i = 0; i < 12; i++)
+            {
+                var originalReference = $"HIST-{i:D2}";
+                var known = await SeedAwaitingPaymentParticipantAsync(
+                    EntryProgrammeTerms.CreateSingleJoiningPayment("synthetic-historical", DateTime.UtcNow.AddDays(-1), 1200m, 600m, 7),
+                    root, originalReference, authorisedProspectiveRoot: false);
+                await ConfirmJoiningPaymentAsync(known);
+                var parent = historicalRows[i / 5].ParticipantId;
+                var slot = i % 5 + 1;
+                historicalRows.Add(await UsingDbContextAsync(async c =>
+                {
+                    var p = await c.EntryParticipations.SingleAsync(e => e.Id == known.ParticipationId);
+                    p.ApproveByAdministrator(tenantAdminId, DateTime.UtcNow);
+                    await c.SaveChangesAsync();
+                    var activatedAt = p.ActivatedAt.Value.AddTicks(-(p.ActivatedAt.Value.Ticks % 10));
+                    return new AQGreenHistoricalPlacementInput { CustomerId = p.CustomerId, ParticipantId = p.Id,
+                        OriginalReference = originalReference, ParentParticipantId = parent, Slot = slot,
+                        StartedAtUtc = p.StartedAt, ActivatedAtUtc = activatedAt, PlacedAtUtc = activatedAt };
+                }));
+            }
             var open = new OpenAQGreenHistoricalReviewInput { TenantId = TenantId, ScopeId = scope.PlacementTreeScopeId,
-                EvidenceReference = "synthetic-reviewed-register-v1", ExpectedMembers = 1,
-                OriginalReferences = new[] { "00042" }, AllowPrecautionaryCancellation = true };
+                EvidenceReference = "synthetic-reviewed-register-v1", ExpectedMembers = 12 };
             await Should.ThrowAsync<AbpAuthorizationException>(() => Resolve<IAdminProgrammeParticipationAppService>().OpenAQGreenHistoricalReviewAsync(open));
             LoginAsHostAdmin();
             await UsingDbContextAsync(async c =>
@@ -111,7 +131,22 @@ namespace AqualLifeStyle.Web.Tests.Integration
             (await admin.OpenAQGreenHistoricalReviewAsync(open)).ShouldBe(reviewId);
 
             var complete = new CompleteAQGreenHistoricalReviewInput { TenantId = TenantId, ScopeId = scope.PlacementTreeScopeId,
-                EvidenceReference = open.EvidenceReference, Members = new[] { dates } };
+                EvidenceReference = open.EvidenceReference, Members = historicalRows.ToArray() };
+            await Should.ThrowAsync<UserFriendlyException>(() => admin.CompleteAQGreenHistoricalReviewAsync(complete));
+            open.ExpectedMembers = 13;
+            open.OriginalReferences = historicalRows.Select(row => row.OriginalReference).ToArray();
+            await Should.ThrowAsync<UserFriendlyException>(() => admin.OpenAQGreenHistoricalReviewAsync(open));
+            open.CountCorrectionReason = "Independent verification found one omitted member in the provisional count";
+            using (AbpSession.Use(TenantId, tenantAdminId))
+                await Should.ThrowAsync<AbpAuthorizationException>(() => admin.OpenAQGreenHistoricalReviewAsync(open));
+            (await admin.OpenAQGreenHistoricalReviewAsync(open)).ShouldBe(reviewId);
+            (await admin.OpenAQGreenHistoricalReviewAsync(open)).ShouldBe(reviewId);
+            cancel.EvidenceReference = open.EvidenceReference;
+            await Should.ThrowAsync<UserFriendlyException>(() => admin.CancelAQGreenHistoricalReviewAsync(cancel));
+            (await InUnitOfWorkAsync(() => admin.GetAQGreenAdmissionTreesAsync(TenantId)))
+                .Single(t => t.ScopeId == open.ScopeId).HistoricalHold.ShouldBeTrue();
+            open.CountCorrectionReason = "Conflicting rationale";
+            await Should.ThrowAsync<UserFriendlyException>(() => admin.OpenAQGreenHistoricalReviewAsync(open));
             var correctDate = dates.PlacedAtUtc;
             dates.PlacedAtUtc = default;
             await Should.ThrowAsync<UserFriendlyException>(() => admin.CompleteAQGreenHistoricalReviewAsync(complete));
@@ -136,8 +171,16 @@ namespace AqualLifeStyle.Web.Tests.Integration
                 var p = await c.AQGreenNetworkPlacements.SingleAsync(p => p.ParticipantId == historical.ParticipationId);
                 p.CanonicalPath.ShouldBe("3");
                 p.PlacedAt.ShouldBe(dates.ActivatedAtUtc);
-                (await c.AQGreenHistoricalMemberReferences.SingleAsync()).OriginalReference.ShouldBe("00042");
-                (await c.AQGreenHistoricalTreeReviews.SingleAsync(r => r.Id == reviewId)).ClearedAt.ShouldNotBeNull();
+                (await c.AQGreenHistoricalMemberReferences.SingleAsync(r => r.ParticipantId == p.ParticipantId)).OriginalReference.ShouldBe("00042");
+                (await c.AQGreenHistoricalMemberReferences.CountAsync(r => r.ReviewId == reviewId)).ShouldBe(13);
+                var review = await c.AQGreenHistoricalTreeReviews.SingleAsync(r => r.Id == reviewId);
+                review.ExpectedMembers.ShouldBe(12);
+                review.VerifiedMemberCount.ShouldBe(13);
+                review.RosterBoundBy.ShouldBe(AbpSession.GetUserId());
+                review.RosterBoundAt.ShouldNotBeNull();
+                review.EvidenceReference.ShouldBe(open.EvidenceReference);
+                review.RosterBindingReason.ShouldBe("Independent verification found one omitted member in the provisional count");
+                review.ClearedAt.ShouldNotBeNull();
                 (await c.MemberPayments.CountAsync(p => p.CustomerId == historical.CustomerId)).ShouldBe(1);
                 (await c.EntryParticipations.SingleAsync(e => e.Id == historical.ParticipationId)).RecruiterCustomerId.ShouldBe(root.CustomerId);
             });
@@ -253,6 +296,11 @@ namespace AqualLifeStyle.Web.Tests.Integration
                     EvidenceReference = evidence, NoConflictEvidenceReference = "synthetic-no-conflict-check", Reason = "Withdraw preliminary review",
                     NoOutstandingConflictConfirmed = true };
                 await Should.ThrowAsync<UserFriendlyException>(() => admin.CancelAQGreenHistoricalReviewAsync(cancel));
+                await Should.ThrowAsync<UserFriendlyException>(() => admin.OpenAQGreenHistoricalReviewAsync(new OpenAQGreenHistoricalReviewInput
+                {
+                    TenantId = TenantId, ScopeId = anchor.PlacementTreeScopeId, EvidenceReference = evidence, ExpectedMembers = 2,
+                    OriginalReferences = new[] { "synthetic-1", "synthetic-2" }, CountCorrectionReason = "Synthetic recount"
+                }));
                 var denied = await Should.ThrowAsync<PostgresException>(() => UsingDbContextAsync(c => c.Database.ExecuteSqlInterpolatedAsync($"""
                     UPDATE "AQGreenHistoricalTreeReviews" SET "CancelledAt" = clock_timestamp(), "CancelledBy" = {AbpSession.GetUserId()},
                         "CancellationReason" = 'synthetic justification', "CancellationEvidenceReference" = 'synthetic other evidence'

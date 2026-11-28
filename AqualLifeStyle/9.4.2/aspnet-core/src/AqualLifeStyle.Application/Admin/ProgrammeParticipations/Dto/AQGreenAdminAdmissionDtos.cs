@@ -24,6 +24,7 @@ namespace AqualLifeStyle.Application.Admin.ProgrammeParticipations.Dto
         public string EvidenceReference { get; set; }
         public int ExpectedMembers { get; set; }
         public string[] OriginalReferences { get; set; }
+        public string CountCorrectionReason { get; set; }
         public bool AllowPrecautionaryCancellation { get; set; }
     }
 

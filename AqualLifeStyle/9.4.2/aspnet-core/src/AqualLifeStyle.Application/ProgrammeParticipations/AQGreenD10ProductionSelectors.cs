@@ -195,6 +195,32 @@ namespace AqualLifeStyle.Application.ProgrammeParticipations
             using var uow = _uows.Begin(new UnitOfWorkOptions { Scope = TransactionScopeOption.RequiresNew,
                 IsTransactional = true, IsolationLevel = IsolationLevel.ReadCommitted });
             var c = await _customers.GetAll().AsNoTracking().SingleOrDefaultAsync(c => c.TenantId == tenantId && c.UserId == _session.UserId);
+            await ValidateProspectiveCustomerAreaAsync(tenantId, d, c);
+            await uow.CompleteAsync(); return true;
+        }
+
+        public async Task ValidateCompanyAdmissionAsync(int tenantId, int applicantCustomerId, Guid applicantAreaId,
+            int rootCustomerId, Guid rootAreaId)
+        {
+            await RequireCurrentReadTransactionAsync("D10_JOINING_REQUIRES_CURRENT_READ_TRANSACTION");
+            AQGreenD10Commissioning.Require(await ForTenantAsync(tenantId, true), "D10_COMPANY_JOINING_NOT_COMMISSIONED");
+            var d = _source.Read().Decision;
+            AQGreenD10Commissioning.Require(d.AllowProspectiveAdmissions == true && _session.UserId.HasValue,
+                "D10_COMPANY_JOINING_NOT_COMMISSIONED");
+            // Admin permissions and current Area grants are checked by the caller
+            // under the applicant/root locks. This gate checks those subjects,
+            // never a Customer linked to the administrator's login.
+            foreach (var (customerId, areaId) in new[] { (applicantCustomerId, applicantAreaId), (rootCustomerId, rootAreaId) })
+            {
+                var customer = await _customers.GetAll().AsNoTracking().SingleOrDefaultAsync(c =>
+                    c.TenantId == tenantId && c.Id == customerId && c.IsActive);
+                AQGreenD10Commissioning.Require(customer?.AreaId == areaId, "D10_JOINING_DESTINATION_UNVERIFIABLE");
+                await ValidateProspectiveCustomerAreaAsync(tenantId, d, customer);
+            }
+        }
+
+        private async Task ValidateProspectiveCustomerAreaAsync(int tenantId, AQGreenD10Decision d, Customer c)
+        {
             AQGreenD10Commissioning.Require(c?.AreaId != null && d.AuthorizedAreaIds.Contains(c.AreaId.Value), "D10_AREA_OUTSIDE_AUTHORIZED_SCOPE");
             var assignments = await _areaAssignments.GetAll().IgnoreQueryFilters().AsNoTracking()
                 .Where(a => a.CustomerId == c.Id && !a.IsDeleted && !a.EffectiveTo.HasValue)
@@ -203,7 +229,6 @@ namespace AqualLifeStyle.Application.ProgrammeParticipations
                 assignments[0].AreaId == c.AreaId && assignments[0].EffectiveFrom <= DateTime.UtcNow &&
                 await _areas.GetAll().AsNoTracking().AnyAsync(a => a.Id == c.AreaId && a.TenantId == tenantId && a.IsActive),
                 "D10_CURRENT_JOINING_AREA_UNVERIFIABLE");
-            await uow.CompleteAsync(); return true;
         }
 
         public async Task<string> VerifyEmptyProspectiveLaunchAsync()
@@ -420,10 +445,13 @@ namespace AqualLifeStyle.Application.ProgrammeParticipations
         });
     }
 
-    public sealed class AQGreenD10JoiningGate : IAQGreenPlacementV2JoiningGate
+public sealed class AQGreenD10JoiningGate : IAQGreenPlacementV2JoiningGate
     { private readonly AQGreenD10Runtime _runtime; public AQGreenD10JoiningGate(AQGreenD10Runtime runtime) => _runtime = runtime;
         public Task<bool> IsEnabledAsync(int tenantId) => _runtime.JoiningAsync(tenantId);
-        public Task ValidateDestinationAsync(int tenantId, Guid destinationAreaId) => _runtime.ValidateJoiningDestinationAsync(tenantId, destinationAreaId); }
+        public Task ValidateDestinationAsync(int tenantId, Guid destinationAreaId) => _runtime.ValidateJoiningDestinationAsync(tenantId, destinationAreaId);
+        public Task ValidateCompanyAdmissionAsync(int tenantId, int applicantCustomerId, Guid applicantAreaId, int rootCustomerId,
+            Guid rootAreaId) => _runtime.ValidateCompanyAdmissionAsync(tenantId, applicantCustomerId, applicantAreaId, rootCustomerId, rootAreaId);
+    }
     public sealed class AQGreenD10ApprovalGate : IAQGreenPlacementV2ApprovalGate
     { private readonly AQGreenD10Runtime _runtime; public AQGreenD10ApprovalGate(AQGreenD10Runtime runtime) => _runtime = runtime;
         public Task<bool> IsEnabledAsync(int? tenantId, Guid participantId) => _runtime.ForParticipantAsync(tenantId, participantId, true); }

@@ -22,6 +22,8 @@ namespace AqualLifeStyle.Application.ProgrammeParticipations
         public const string AdministratorAdmissionSchemaSha256 = "68aa40dd42169d4c52ed03011bc070bea4b319af7015cadf7e84c8981d788159";
         public const string HistoricalReviewCancellationMigration = "20261128142657_GuardAQGreenHistoricalReviewCancellation";
         public const string HistoricalReviewCancellationSchemaSha256 = "e61faf284d84b64278f4c808c2fbc858916bcb76ace9f436b04a2139059a1dd8";
+        public const string VerifiedHistoricalCountMigration = "20261128175927_BindVerifiedAQGreenHistoricalCounts";
+        public const string VerifiedHistoricalCountSchemaSha256 = "72d2390fbbaf8a89c1d7d674a8559775955429e14307241e7ef65e4c103ef105";
 
         // Read-only SHA-256 of the production public-column snapshot. Migration
         // 57 changes only an index predicate, so it preserves this column-schema
@@ -40,6 +42,9 @@ namespace AqualLifeStyle.Application.ProgrammeParticipations
                 "D10_BACKEND_SUCCESSOR_DATABASE_IDENTITY_MISMATCH");
             var expected = boundary.ExpectedMigrations;
             var applied = boundary.AppliedMigrations;
+            var verifiedCount = expected?.Length == 60 && expected[^5] == PreviousMigration &&
+                expected[^4] == IndependentRootMigration && expected[^3] == AdministratorAdmissionMigration &&
+                expected[^2] == HistoricalReviewCancellationMigration && expected[^1] == VerifiedHistoricalCountMigration;
             var cancellation = expected?.Length == 59 && expected[^4] == PreviousMigration &&
                 expected[^3] == IndependentRootMigration && expected[^2] == AdministratorAdmissionMigration &&
                 expected[^1] == HistoricalReviewCancellationMigration;
@@ -47,10 +52,10 @@ namespace AqualLifeStyle.Application.ProgrammeParticipations
                 expected[^2] == IndependentRootMigration && expected[^1] == AdministratorAdmissionMigration;
             var independent = expected?.Length == 57 && expected[^2] == PreviousMigration &&
                 expected[^1] == IndependentRootMigration;
-            Require(boundary.SourceSchemaVersion == (cancellation ? HistoricalReviewCancellationSchemaSha256 :
+            Require(boundary.SourceSchemaVersion == (verifiedCount ? VerifiedHistoricalCountSchemaSha256 : cancellation ? HistoricalReviewCancellationSchemaSha256 :
                     admission ? AdministratorAdmissionSchemaSha256 : IndependentRootSchemaSha256),
                 "D10_BACKEND_SUCCESSOR_SCHEMA_MISMATCH");
-            Require((cancellation || admission || independent) && applied != null && expected.SequenceEqual(applied, StringComparer.Ordinal),
+            Require((verifiedCount || cancellation || admission || independent) && applied != null && expected.SequenceEqual(applied, StringComparer.Ordinal),
                 "D10_BACKEND_SUCCESSOR_MIGRATION_HISTORY_MISMATCH");
 
             // Render supplies the immutable source revision for the selected

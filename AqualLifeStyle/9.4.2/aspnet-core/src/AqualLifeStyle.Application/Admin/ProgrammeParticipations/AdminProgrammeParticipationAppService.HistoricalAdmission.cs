@@ -34,6 +34,9 @@ namespace AqualLifeStyle.Application.Admin.ProgrammeParticipations
                 throw Failed("Historical review", "Supply the verified roster member count (1–1000).");
             var evidence = input.EvidenceReference.Trim();
             var rosterDigest = input.OriginalReferences == null ? null : HistoricalRosterDigest(input.OriginalReferences, input.ExpectedMembers);
+            var reason = input.CountCorrectionReason?.Trim();
+            if (reason?.Length > 500)
+                throw Failed("Historical review", "The correction reason cannot exceed 500 characters.");
 
             using var uow = _unitOfWorkManager.Begin(new UnitOfWorkOptions { IsTransactional = true, IsolationLevel = IsolationLevel.ReadCommitted });
             using (DisableAllTenantDataFiltersForHost())
@@ -48,13 +51,20 @@ namespace AqualLifeStyle.Application.Admin.ProgrammeParticipations
                     if (await HistoricalTreeReviews.GetAll().AnyAsync(r => r.TenantId == input.TenantId &&
                         r.ScopeId == input.ScopeId && r.EvidenceReference == evidence))
                         throw Failed("Historical review", "That evidence reference belongs to a cancelled review. Use a new review reference.");
-                    long? baseline = input.AllowPrecautionaryCancellation ? await CountHistoricalTreePlacementsAsync(input.TenantId, input.ScopeId) : null;
+                    var baseline = await CountHistoricalTreePlacementsAsync(input.TenantId, input.ScopeId);
+                    var actor = AbpSession.GetUserId();
+                    var now = await _placementClock.GetUtcNowAsync();
                     review = new AQGreenHistoricalTreeReview(input.TenantId, input.ScopeId, evidence,
-                        input.ExpectedMembers, AbpSession.GetUserId(), await _placementClock.GetUtcNowAsync(), rosterDigest, baseline);
+                        input.ExpectedMembers, actor, now, baseline, input.AllowPrecautionaryCancellation);
+                    if (rosterDigest != null)
+                        review.BindRoster(rosterDigest, input.ExpectedMembers, actor, now, "Initial authoritative register binding");
                     await HistoricalTreeReviews.InsertAsync(review);
                 }
-                else if (review.EvidenceReference != evidence || review.ExpectedMembers != input.ExpectedMembers ||
-                    (rosterDigest != null && review.RosterDigest != null && review.RosterDigest != rosterDigest))
+                else if (review.EvidenceReference != evidence ||
+                    (rosterDigest == null && input.ExpectedMembers != review.ExpectedMembers && input.ExpectedMembers != review.BoundMemberCount) ||
+                    (rosterDigest != null && review.RosterDigest != null && (review.RosterDigest != rosterDigest ||
+                        review.BoundMemberCount != input.ExpectedMembers ||
+                        (review.ExpectedMembers != review.BoundMemberCount && reason != review.RosterBindingReason))))
                     throw Failed("Historical review", "A different review already owns this tree.");
                 else if (review.ClearedAt.HasValue)
                     throw Failed("Historical review", "This review is already cleared; no new hold was applied.");
@@ -62,11 +72,21 @@ namespace AqualLifeStyle.Application.Admin.ProgrammeParticipations
                 {
                     if (rosterDigest != null && review.RosterDigest == null)
                     {
-                        review.BindRoster(rosterDigest);
+                        var changed = review.ExpectedMembers != input.ExpectedMembers;
+                        if (changed && string.IsNullOrWhiteSpace(reason))
+                            throw Failed("Historical review", "Record why the verified register count differs from the provisional count.");
+                        if (review.ProtectedAt.HasValue ||
+                            await HistoricalMemberReferences.GetAll().AnyAsync(r => r.TenantId == input.TenantId && r.ReviewId == review.Id) ||
+                            (changed && !review.PlacementCountAtOpen.HasValue) ||
+                            (review.PlacementCountAtOpen.HasValue &&
+                             await CountHistoricalTreePlacementsAsync(input.TenantId, input.ScopeId) != review.PlacementCountAtOpen.Value))
+                            throw Failed("Historical review", "The register cannot be changed after approval or placement evidence, or without a verified baseline for a count correction.");
+                        review.BindRoster(rosterDigest, input.ExpectedMembers, AbpSession.GetUserId(), await _placementClock.GetUtcNowAsync(),
+                            changed ? reason : "Initial authoritative register binding");
                         await CurrentUnitOfWork.SaveChangesAsync();
                     }
-                    if (!input.AllowPrecautionaryCancellation && review.PlacementCountAtOpen.HasValue && !review.ProtectedAt.HasValue)
-                        review.Protect(await _placementClock.GetUtcNowAsync());
+                    if (!input.AllowPrecautionaryCancellation && review.PlacementCountAtOpen.HasValue && !review.ConflictProtectedAt.HasValue)
+                        review.ProtectConflict(await _placementClock.GetUtcNowAsync());
                 }
                 await uow.CompleteAsync();
                 return review.Id;
@@ -104,7 +124,7 @@ namespace AqualLifeStyle.Application.Admin.ProgrammeParticipations
                 }
                 else
                 {
-                    if (review.ClearedAt.HasValue || review.ProtectedAt.HasValue || !review.PlacementCountAtOpen.HasValue ||
+                    if (review.ClearedAt.HasValue || review.ProtectedAt.HasValue || review.ConflictProtectedAt.HasValue || !review.PlacementCountAtOpen.HasValue ||
                         await HistoricalMemberReferences.GetAll().AnyAsync(r => r.TenantId == input.TenantId && r.ReviewId == review.Id) ||
                         await CountHistoricalTreePlacementsAsync(input.TenantId, input.ScopeId) != review.PlacementCountAtOpen.Value)
                         throw Failed("Historical review cancellation", "This review is protected or has placement or reference changes. Keep the hold and reconcile the evidence.");
@@ -145,9 +165,9 @@ namespace AqualLifeStyle.Application.Admin.ProgrammeParticipations
                 await _hostedPaymentCheckoutLock.AcquireCustomerAreaTransitionsAsync(rows.Select(r => r.CustomerId).OrderBy(i => i).ToArray());
                 await _placementTreeLock.AcquireAsync(input.ScopeId);
                 var review = await ActiveHistoricalReviewAsync(input.TenantId, input.ScopeId);
-                if (review == null || review.Id != reviewId || review.ExpectedMembers != rows.Length ||
+                if (review == null || review.Id != reviewId || review.BoundMemberCount != rows.Length ||
                     (!review.ClearedAt.HasValue && review.RosterDigest == null) ||
-                    (review.RosterDigest != null && review.RosterDigest != HistoricalRosterDigest(rows.Select(r => r.OriginalReference), review.ExpectedMembers)))
+                    (review.RosterDigest != null && review.RosterDigest != HistoricalRosterDigest(rows.Select(r => r.OriginalReference), review.BoundMemberCount)))
                     throw Failed("Historical review", "Approve the complete verified roster for the open tree review.");
                 var now = await _placementClock.GetUtcNowAsync();
                 var ids = rows.Select(r => r.ParticipantId).ToArray();
@@ -249,6 +269,8 @@ namespace AqualLifeStyle.Application.Admin.ProgrammeParticipations
                 var review = await ActiveHistoricalReviewAsync(input.TenantId, input.ScopeId);
                 if (review == null || review.EvidenceReference != input.EvidenceReference.Trim())
                     throw Failed("Historical review", "Select the current review and its evidence reference.");
+                if (!review.ClearedAt.HasValue && review.RosterDigest == null)
+                    throw Failed("Historical review", "Bind the independently reviewed member register before starting approval.");
                 if (!review.ClearedAt.HasValue && !review.ProtectedAt.HasValue)
                     review.Protect(await _placementClock.GetUtcNowAsync());
                 await uow.CompleteAsync();

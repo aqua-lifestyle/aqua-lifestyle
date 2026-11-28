@@ -64,6 +64,7 @@ function AdmissionForTenant({ mode, tenantId }: { mode: "company" | "historical"
         await httpClient.post(`${api}OpenAQGreenHistoricalReview`, {
           tenantId, scopeId, evidenceReference, expectedMembers: Number(values.get("expectedMembers")),
           originalReferences: originalReferences.length ? originalReferences : null,
+          countCorrectionReason: String(values.get("countCorrectionReason") ?? "").trim() || null,
           allowPrecautionaryCancellation: values.has("precautionary"),
         });
         setTrees(current => current.map(tree => tree.scopeId === scopeId ? { ...tree, historicalHold: true } : tree));
@@ -106,10 +107,11 @@ function AdmissionForTenant({ mode, tenantId }: { mode: "company" | "historical"
     </SelectField>
     <TextField label={historical ? "Reviewed roster evidence reference" : "Acquisition evidence reference"} name="evidence" maxLength={historical ? 128 : 500} required />
     {historical ? <>
-      <TextField label="Member count from the reviewed register" name="expectedMembers" type="number" min="1" max="1000" required />
+      <TextField label="Provisional or verified member count" name="expectedMembers" type="number" min="1" max="1000" required />
       <label className="block text-sm">Original references from the reviewed register (one per line)
         <textarea className="block w-full rounded border bg-background p-2" name="registerReferences" rows={3} maxLength={130000} />
       </label>
+      <TextField label="Reason if the verified count differs from the provisional count" name="countCorrectionReason" maxLength={500} />
       <p className="text-sm">Use the separately verified register for the whole affected tree and cutoff. Do not derive this list or count from the placement upload.</p>
       <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="precautionary" /> This hold is precautionary only; no outstanding placement conflict is known.</label>
       <Button type="submit" value="hold" disabled={busy || !scopeId} variant="outline">Hold network or update review evidence</Button>
