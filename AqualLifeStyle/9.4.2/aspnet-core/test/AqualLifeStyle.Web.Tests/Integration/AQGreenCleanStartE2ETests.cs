@@ -9,6 +9,8 @@ using AqualLifeStyle.Authorization.Accounts;
 using AqualLifeStyle.Authorization.Accounts.Dto;
 using AqualLifeStyle.Authorization.Users;
 using AqualLifeStyle.Configuration;
+using AqualLifeStyle.Application.Admin.Customers;
+using AqualLifeStyle.Application.Admin.Customers.Dto;
 using AqualLifeStyle.Application.Admin.ProgrammeParticipations;
 using AqualLifeStyle.Application.Admin.ProgrammeParticipations.Dto;
 using AqualLifeStyle.Application.ProgrammeParticipations;
@@ -18,6 +20,7 @@ using AqualLifeStyle.Domain.AQGreen;
 using AqualLifeStyle.Domain.Areas;
 using AqualLifeStyle.Domain.Onyx;
 using AqualLifeStyle.Domain.Payments;
+using AqualLifeStyle.Payments;
 using AqualLifeStyle.Payments.Yoco;
 using AqualLifeStyle.Tests.WebHost;
 using Castle.MicroKernel.Registration;
@@ -25,6 +28,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Configuration;
+using Npgsql;
 using Shouldly;
 using Xunit;
 
@@ -500,6 +504,25 @@ namespace AqualLifeStyle.Web.Tests.Integration
                     new CreateAQGreenJoiningCheckoutInput { Schedule = AQGreenJoiningPaymentSchedule.Full }));
             }
             await Should.ThrowAsync<AQGreenPlacementConflictException>(() => ApproveAsync(id));
+
+            var checkoutRequest = new CreateAQGreenJoiningCheckoutInput
+                { Schedule = AQGreenJoiningPaymentSchedule.Full, AcceptCompanyRegistration = true };
+            async Task<ProgrammeCheckoutDto> CheckoutAsync(ParticipantFixture customer)
+            {
+                using (AbpSession.Use(1, customer.UserId))
+                    return await Resolve<IClubMemberProgrammeParticipationAppService>().CreateAQGreenJoiningCheckoutAsync(checkoutRequest);
+            }
+
+            await SetCompanyRootAccountActiveAsync(root.CustomerId, false);
+            (await Should.ThrowAsync<Abp.UI.UserFriendlyException>(() => CheckoutAsync(applicant)))
+                .Message.ShouldBe("The selected AQGreen network is no longer eligible for checkout.");
+            await AssertCompanyCheckoutNotCreatedAsync(applicant);
+            await SetCompanyRootAccountActiveAsync(root.CustomerId, true);
+
+            await AssertConcurrentCompanyRootDeactivationDeniesCheckoutAsync(root.CustomerId, () => CheckoutAsync(applicant));
+            await AssertCompanyCheckoutNotCreatedAsync(applicant);
+            await SetCompanyRootAccountActiveAsync(root.CustomerId, true);
+
             await PaySyntheticAdministratorJoinAsync(applicant, acceptCompany: true);
             await AssertAwaitingApprovalAsync(id);
             LoginAsDefaultTenantAdmin();
@@ -518,6 +541,83 @@ namespace AqualLifeStyle.Web.Tests.Integration
                 (await c.EntryParticipations.SingleAsync(p => p.Id == id)).Status.ShouldBe(EntryParticipationStatus.Active);
                 (await c.EntryParticipations.AnyAsync(p => p.CustomerId == outsideApplicant.CustomerId)).ShouldBeFalse();
             });
+
+            LoginAsHostAdmin();
+            var late = await SeedLeanMemberIdentityAsync(area, "company-root-ineligible-after-checkout");
+            command.CustomerId = late.CustomerId;
+            late = late with { ParticipationId = await admin.RegisterAQGreenCompanyAdmissionAsync(command) };
+            var existing = await CheckoutAsync(late);
+            await SetCompanyRootAccountActiveAsync(root.CustomerId, false);
+            var savedCheckout = await UsingDbContextAsync(c => c.AQGreenJoiningCheckouts.SingleAsync(p => p.Id == existing.CheckoutId));
+            var paid = await Resolve<ProgrammePaymentConfirmationProcessor>().ProcessAQGreenJoiningCheckoutAsync(savedCheckout.Id,
+                "Test", $"synthetic-late-root-{savedCheckout.Id:N}", savedCheckout.ProviderCheckoutId, 1200m, "ZAR", DateTime.UtcNow);
+            paid.AwaitingAdministrativeApproval.ShouldBeTrue();
+            (await Should.ThrowAsync<Abp.UI.UserFriendlyException>(() => ApproveAsync(late.ParticipationId)))
+                .Details.ShouldBe("An eligible AQGreen network was not found.");
+            await AssertAwaitingApprovalAsync(late.ParticipationId);
+            await UsingDbContextAsync(async c =>
+            {
+                (await c.MemberPayments.SingleAsync(p => p.Id == paid.PaymentId)).Status.ShouldBe(MemberPaymentStatus.Confirmed);
+                (await c.AQGreenJoiningCheckouts.SingleAsync(p => p.Id == savedCheckout.Id)).Status.ShouldBe(HostedPaymentCheckoutStatus.Completed);
+                (await c.AQGreenNetworkPlacements.AnyAsync(p => p.ParticipantId == late.ParticipationId)).ShouldBeFalse();
+            });
+            await SetCompanyRootAccountActiveAsync(root.CustomerId, true);
+        }
+
+        private async Task SetCompanyRootAccountActiveAsync(int customerId, bool isActive)
+        {
+            var admin = Resolve<IAdminCustomerAppService>();
+            var customer = await InUnitOfWorkAsync(() => admin.GetAsync(new Abp.Application.Services.Dto.EntityDto<int>(customerId)));
+            var result = await admin.UpdateAsync(new AdminUpdateCustomerInput { Id = customerId,
+                Email = customer.Email, FirstName = customer.FirstName, LastName = customer.LastName,
+                ContactNumber = customer.ContactNumber, HomeAddress = customer.HomeAddress, MembershipId = customer.MembershipId,
+                IsActive = isActive, Justification = "Synthetic test of company root eligibility" });
+            result.IsActive.ShouldBe(isActive);
+        }
+
+        private Task AssertCompanyCheckoutNotCreatedAsync(ParticipantFixture applicant) => UsingDbContextAsync(async c =>
+        {
+            (await c.AQGreenJoiningCheckouts.AnyAsync(p => p.ParticipationId == applicant.ParticipationId)).ShouldBeFalse();
+            (await c.MemberPayments.AnyAsync(p => p.CustomerId == applicant.CustomerId)).ShouldBeFalse();
+            var attributionId = await c.AQGreenRecruitmentAttributions.Where(a => a.ParticipantId == applicant.ParticipationId)
+                .Select(a => a.Id).SingleAsync();
+            (await c.AQGreenRecruitmentAttributionConfirmations.AnyAsync(cn => cn.AttributionId == attributionId)).ShouldBeFalse();
+        });
+
+        private async Task AssertConcurrentCompanyRootDeactivationDeniesCheckoutAsync(int rootCustomerId,
+            Func<Task<ProgrammeCheckoutDto>> checkout)
+        {
+            var connectionString = await UsingDbContextAsync(c => Task.FromResult(c.Database.GetConnectionString()));
+            await using var writer = new NpgsqlConnection(connectionString);
+            await using var observer = new NpgsqlConnection(connectionString);
+            await writer.OpenAsync();
+            await observer.OpenAsync();
+            await using var deactivation = await writer.BeginTransactionAsync();
+            // Hold the same customer row that the admin update writes, so that
+            // checkout reads an active snapshot but has to wait to lock the root.
+            await using var update = new NpgsqlCommand("""
+                UPDATE "Customers" SET "IsActive" = FALSE WHERE "TenantId" = 1 AND "Id" = @root
+                """, writer, deactivation);
+            update.Parameters.AddWithValue("root", rootCustomerId);
+            (await update.ExecuteNonQueryAsync()).ShouldBe(1);
+
+            var pending = Task.Run(checkout);
+            await using var probe = new NpgsqlCommand("""
+                SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+                    AND @writer = ANY(pg_blocking_pids(pid)) AND query LIKE '%FOR SHARE OF c, p, a%')
+                """, observer);
+            probe.Parameters.AddWithValue("writer", writer.ProcessID);
+            var deadline = DateTime.UtcNow.AddSeconds(20);
+            var blocked = false;
+            while (!pending.IsCompleted && DateTime.UtcNow < deadline)
+            {
+                if ((bool)await probe.ExecuteScalarAsync()) { blocked = true; break; }
+                await Task.Delay(30);
+            }
+            await deactivation.CommitAsync();
+            blocked.ShouldBeTrue("Checkout must retain a database row lock on the root, so a concurrent deactivation cannot invalidate its snapshot.");
+            (await Should.ThrowAsync<Abp.UI.UserFriendlyException>(() => pending.WaitAsync(TimeSpan.FromSeconds(20))))
+                .Message.ShouldBe("The selected AQGreen network is no longer eligible for checkout.");
         }
 
         private async Task<ParticipantFixture> RegisterCleanStartCustomerAsync(Guid area, string label, bool expectEmptyNetwork=true)

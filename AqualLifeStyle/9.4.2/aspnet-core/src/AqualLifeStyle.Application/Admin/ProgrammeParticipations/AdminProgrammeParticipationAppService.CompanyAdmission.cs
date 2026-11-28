@@ -21,6 +21,7 @@ namespace AqualLifeStyle.Application.Admin.ProgrammeParticipations
     {
         public IAQGreenPlacementV2JoiningGate CompanyJoiningGate { get; set; }
         public ICurrentProgrammeTermsProvider CompanyJoiningTerms { get; set; }
+        public AQGreenCompanyRootResolver CompanyRootResolver { get; set; }
 
         [AbpAuthorize(AquaPermissions.Admin.ProgrammeParticipations.Approve)]
         public async Task<List<AQGreenAdmissionTreeDto>> GetAQGreenAdmissionTreesAsync(int tenantId)
@@ -118,14 +119,8 @@ namespace AqualLifeStyle.Application.Admin.ProgrammeParticipations
 
         private async Task<Customer> GetCompanyRootCustomerAsync(int tenantId, Guid scopeId)
         {
-            var customer = await (from p in _networkPlacementRepository.GetAll().AsNoTracking()
-                join e in _entryParticipationRepository.GetAll().AsNoTracking() on p.ParticipantId equals e.Id
-                join c in _customerRepository.GetAll().AsNoTracking() on e.CustomerId equals c.Id
-                where p.TenantId == tenantId && e.TenantId == tenantId && c.TenantId == tenantId &&
-                      p.PlacementTreeScopeId == scopeId && !p.PlacementParentParticipantId.HasValue &&
-                      e.Status == EntryParticipationStatus.Active && c.IsActive
-                select c).SingleOrDefaultAsync();
-            return customer ?? throw Failed("Company registration", "An eligible AQGreen network was not found.");
+            var root = await CompanyRootResolver.FindEligibleRootAsync(tenantId, scopeId);
+            return root?.Customer ?? throw Failed("Company registration", "An eligible AQGreen network was not found.");
         }
     }
 }

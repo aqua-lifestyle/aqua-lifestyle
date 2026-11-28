@@ -53,6 +53,13 @@ Acquisition, recruitment credit and structural placement are separate facts.
 
 ## Remaining verification and release boundaries
 
+- Company checkout uses the same root eligibility query as approval, locks the
+  root customer, participation and Area through Serializable preparation, and
+  validates applicant/root D10 scope in a fresh Read Committed unit. Migrated
+  PostgreSQL verified both pre-existing and concurrent root deactivation
+  rejection without a checkout, consent or payment write. If the root becomes
+  ineligible after checkout, verified money is retained and approval is blocked;
+  there is no authorized reassignment/refund workflow for the resulting case.
 - Final-review corrections: company registration checks the locked applicant and
   root through D10 separately from administrator permissions. Company checkout
   revalidates the committed destination in a fresh read-committed unit while the

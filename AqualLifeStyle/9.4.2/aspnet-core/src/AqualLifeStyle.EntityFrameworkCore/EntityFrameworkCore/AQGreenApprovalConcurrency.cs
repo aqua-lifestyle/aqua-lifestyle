@@ -8,6 +8,7 @@ using AqualLifeStyle.Domain.AQGreen;
 using AqualLifeStyle.Domain.Customers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
 
 namespace AqualLifeStyle.EntityFrameworkCore
 {
@@ -80,6 +81,40 @@ namespace AqualLifeStyle.EntityFrameworkCore
             if (customerId <= 0) throw new ArgumentOutOfRangeException(nameof(customerId));
             if (await LockCustomerRowAsync(GetReadCommittedPostgreSqlContext(), tenantId, customerId, cancellationToken) == null)
                 throw new AQGreenPlacementConflictException("The customer no longer exists.");
+        }
+
+        public async Task<bool> TryLockCompanyCheckoutRootAsync(int tenantId, int customerId, Guid participantId, Guid areaId)
+        {
+            var context = _dbContextProvider.GetDbContext();
+            if (!context.Database.IsNpgsql() || context.Database.CurrentTransaction?.GetDbTransaction().IsolationLevel != IsolationLevel.Serializable)
+                throw new InvalidOperationException("Company checkout root stabilization requires a Serializable PostgreSQL transaction.");
+
+            using var command = (NpgsqlCommand)context.Database.GetDbConnection().CreateCommand();
+            command.Transaction = (NpgsqlTransaction)context.Database.CurrentTransaction.GetDbTransaction();
+            command.CommandText = """
+                    SELECT 1 FROM public."Customers" c
+                    JOIN public."EntryParticipations" p ON p."TenantId" = c."TenantId" AND p."CustomerId" = c."Id"
+                    JOIN public."Areas" a ON a."TenantId" = c."TenantId" AND a."Id" = c."AreaId"
+                    WHERE c."TenantId" = @tenant AND c."Id" = @customer AND p."Id" = @participant AND a."Id" = @area
+                    FOR SHARE OF c, p, a
+                    """;
+            command.Parameters.AddWithValue("tenant", tenantId);
+            command.Parameters.AddWithValue("customer", customerId);
+            command.Parameters.AddWithValue("participant", participantId);
+            command.Parameters.AddWithValue("area", areaId);
+            try
+            {
+                // Administrative edits take a row update lock on Customers.
+                // PostgreSQL rejects a locking read of a changed row under
+                // Serializable isolation. Use the caller's transaction directly
+                // so the SQLSTATE is not wrapped by EF's execution strategy.
+                return (await command.ExecuteScalarAsync()) is 1;
+            }
+            catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.SerializationFailure)
+            {
+                // The caller denies checkout and disposes the aborted transaction.
+                return false;
+            }
         }
 
         private static Task<Customer> LockCustomerRowAsync(AqualLifeStyleDbContext context,
