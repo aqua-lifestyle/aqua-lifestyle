@@ -13,6 +13,9 @@ namespace AqualLifeStyle.Domain.AQGreen
         /// </summary>
         Task LockCustomerAsync(int tenantId, int customerId, CancellationToken cancellationToken = default);
 
+        /// <summary>Retains the root's eligibility rows in the caller's Serializable checkout transaction.</summary>
+        Task<bool> TryLockCompanyCheckoutRootAsync(int tenantId, int customerId, Guid participantId, Guid areaId);
+
         /// <summary>
         /// Locks a strictly soft-deleted customer's original Area and matching
         /// administrator grant for restoration. Does not restore the record or

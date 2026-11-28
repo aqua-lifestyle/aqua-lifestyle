@@ -56,6 +56,10 @@ namespace AqualLifeStyle.Application.ProgrammeParticipations
         protected virtual DateTime UtcNow => DateTime.UtcNow;
 
         public IAQGreenProspectiveJoiningRecorder ProspectiveJoiningRecorder { get; set; }
+        public IRepository<AQGreenRecruitmentAttribution, Guid> RecruitmentAttributions { get; set; }
+        public IRepository<AQGreenRecruitmentAttributionConfirmation, Guid> AttributionConfirmations { get; set; }
+        public AQGreenCompanyRootResolver CompanyRootResolver { get; set; }
+        public IAQGreenApprovalAuthorityStabilizer ApprovalAuthorityStabilizer { get; set; }
 
         public ClubMemberProgrammeParticipationAppService(
             ICustomerRepository customerRepository,
@@ -133,14 +137,22 @@ namespace AqualLifeStyle.Application.ProgrammeParticipations
                 await _funeralCoverRepository.FirstOrDefaultAsync(
                     entitlement => entitlement.CustomerId == customer.Id);
 
+            var entryDto = entry == null ? null : Map(entry, await GetClubMemberNumberAsync(entry.RecruiterCustomerId));
+            if (entryDto != null && await FindCompanyRegistrationAsync(entry) is { } company)
+            {
+                entryDto.CompanyRegistered = true;
+                entryDto.JoinedIndependently = false;
+                entryDto.RequiresCompanyAcceptance = !await AttributionConfirmations.GetAll().AnyAsync(c =>
+                    c.TenantId == entry.TenantId && c.AttributionId == company.Id && c.ConfirmedByUserId == customer.UserId &&
+                    c.ConfirmationMethod == AQGreenAttributionConfirmationMethod.CompanyAdmissionAcceptance &&
+                    c.EvidenceReferenceId == company.SourceReferenceId);
+            }
             return new MyProgrammeParticipationsDto
             {
                 ClubMemberNumber = customer.ClubMemberNumber,
                 AreaId = customer.AreaId,
                 AreaName = customer.Area?.Name,
-                Entry = entry == null
-                    ? null
-                    : Map(entry, await GetClubMemberNumberAsync(entry.RecruiterCustomerId)),
+                Entry = entryDto,
                 Onyx = onyx == null
                     ? null
                     : Map(onyx, await GetClubMemberNumberAsync(onyx.RecruiterCustomerId)),
@@ -355,12 +367,20 @@ namespace AqualLifeStyle.Application.ProgrammeParticipations
             using (_unitOfWorkManager.Current.SetTenantId(tenantId))
             {
                 var customerId = await GetCurrentActiveCustomerIdAsync();
-                await _hostedPaymentCheckoutLock.AcquireCustomerAreaTransitionsAsync(customerId);
-                var customer = await GetCurrentActiveCustomerAsync();
-                if (await _v2JoiningGate.IsEnabledAsync(tenantId))
-                    await EnsureNoLegacyAQGreenMembershipAsync(customer);
+                // Use the immutable attribution and placement as lock hints. Acquire
+                // both customer transition locks together, in their existing order.
                 var participation = await _entryParticipationRepository.FirstOrDefaultAsync(
-                    candidate => candidate.CustomerId == customer.Id);
+                    candidate => candidate.CustomerId == customerId && candidate.TenantId == tenantId);
+                var company = participation == null ? null : await FindCompanyRegistrationAsync(participation);
+                var root = company == null ? null : await CompanyRootResolver.FindEligibleRootAsync(tenantId, company.SourceReferenceId);
+                if (company != null && (root == null || !root.Customer.AreaId.HasValue))
+                    throw CompanyCheckoutDestinationUnavailable();
+                await _hostedPaymentCheckoutLock.AcquireCustomerAreaTransitionsAsync(root == null
+                    ? new[] { customerId } : new[] { customerId, root.Customer.Id });
+                var customer = await GetCurrentActiveCustomerAsync();
+                var v2Joining = await _v2JoiningGate.IsEnabledAsync(tenantId);
+                if (v2Joining)
+                    await EnsureNoLegacyAQGreenMembershipAsync(customer);
                 if (participation == null)
                     throw new UserFriendlyException(
                         "Join AQGreen before starting payment.",
@@ -379,6 +399,28 @@ namespace AqualLifeStyle.Application.ProgrammeParticipations
 
                 await _hostedPaymentCheckoutLock.AcquireAQGreenParticipationAsync(
                     participation.Id);
+                if (company != null)
+                {
+                    if (!v2Joining || !customer.AreaId.HasValue)
+                        throw new UserFriendlyException("Company registration requires an authorized AQGreen Area and V2 joining.");
+                    if (!await ApprovalAuthorityStabilizer.TryLockCompanyCheckoutRootAsync(tenantId,
+                        root.Customer.Id, root.ParticipantId, root.Customer.AreaId.Value))
+                        throw CompanyCheckoutDestinationUnavailable();
+                    await ValidateCompanyCheckoutDestinationAsync(tenantId, customer.Id, customer.AreaId.Value, company.SourceReferenceId, root);
+                    var consent = await AttributionConfirmations.FirstOrDefaultAsync(c => c.TenantId == tenantId && c.AttributionId == company.Id);
+                    if (consent == null)
+                    {
+                        if (!input.AcceptCompanyRegistration)
+                            throw new UserFriendlyException("Accept your company registration before starting payment.");
+                        await AttributionConfirmations.InsertAsync(AQGreenRecruitmentAttributionConfirmation.Confirm(company,
+                            UtcNow, customer.UserId, AQGreenAttributionConfirmationMethod.CompanyAdmissionAcceptance,
+                            company.SourceReferenceId, AQGreenRecruitmentAttributionRules.CurrentVersion));
+                    }
+                    else if (consent.ConfirmedByUserId != customer.UserId ||
+                        consent.ConfirmationMethod != AQGreenAttributionConfirmationMethod.CompanyAdmissionAcceptance ||
+                        consent.EvidenceReferenceId != company.SourceReferenceId)
+                        throw new UserFriendlyException("The registration acceptance requires reconciliation.");
+                }
 
                 var activeCheckouts = await _aqGreenJoiningCheckoutRepository.GetAll()
                     .Where(checkout =>
@@ -628,6 +670,36 @@ namespace AqualLifeStyle.Application.ProgrammeParticipations
                 Currency = checkout.Currency,
                 CheckoutUrl = checkout.CheckoutUrl
             };
+
+        private async Task ValidateCompanyCheckoutDestinationAsync(int tenantId, int customerId, Guid areaId, Guid scopeId, AQGreenCompanyRoot rootHint)
+        {
+            // Keep the outer customer/checkout locks and Serializable write unit.
+            // D10 must observe the committed Area after the lock wait, before any
+            // consent or checkout writes. Refuse a stale outer snapshot.
+            using var read = _unitOfWorkManager.Begin(new UnitOfWorkOptions { Scope = TransactionScopeOption.RequiresNew,
+                IsTransactional = true, IsolationLevel = IsolationLevel.ReadCommitted });
+            using (_unitOfWorkManager.Current.SetTenantId(tenantId))
+            {
+                var current = await _customerRepository.GetAll().AsNoTracking().SingleOrDefaultAsync(c =>
+                    c.Id == customerId && c.TenantId == tenantId && c.UserId == AbpSession.UserId && c.IsActive);
+                if (current?.AreaId != areaId)
+                    throw new UserFriendlyException("Your Area assignment changed. Reload before starting payment.");
+                var root = await CompanyRootResolver.FindEligibleRootAsync(tenantId, scopeId);
+                if (root == null || root.ParticipantId != rootHint.ParticipantId || root.Customer.Id != rootHint.Customer.Id ||
+                    root.Customer.AreaId != rootHint.Customer.AreaId)
+                    throw CompanyCheckoutDestinationUnavailable();
+                await _v2JoiningGate.ValidateCompanyAdmissionAsync(tenantId, customerId, areaId, root.Customer.Id, root.Customer.AreaId.Value);
+                await read.CompleteAsync();
+            }
+        }
+
+        private static UserFriendlyException CompanyCheckoutDestinationUnavailable() =>
+            new UserFriendlyException("The selected AQGreen network is no longer eligible for checkout.",
+                "Contact the club team before starting payment.");
+
+        private Task<AQGreenRecruitmentAttribution> FindCompanyRegistrationAsync(EntryParticipation entry) =>
+            RecruitmentAttributions.FirstOrDefaultAsync(a => a.TenantId == entry.TenantId && a.ParticipantId == entry.Id &&
+                a.AttributionKind == AQGreenRecruitmentAttributionKind.CompanyAdmission);
 
         private async Task EnsureNoLegacyAQGreenMembershipAsync(Customer customer)
         {

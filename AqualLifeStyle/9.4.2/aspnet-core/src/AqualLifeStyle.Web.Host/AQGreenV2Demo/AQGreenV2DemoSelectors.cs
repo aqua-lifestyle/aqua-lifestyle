@@ -9,6 +9,8 @@ namespace AqualLifeStyle.Web.Host.AQGreenV2Demo
     {
         public Task<bool> IsEnabledAsync(int tenantId) => Task.FromResult(tenantId > 0);
         public Task ValidateDestinationAsync(int tenantId, Guid destinationAreaId) => Task.CompletedTask;
+        public Task ValidateCompanyAdmissionAsync(int tenantId, int applicantCustomerId, Guid applicantAreaId, int rootCustomerId, Guid rootAreaId) =>
+            throw new InvalidOperationException("Company joining is not commissioned for the demo runtime.");
     }
 
     public sealed class AQGreenV2DemoApprovalGate : IAQGreenPlacementV2ApprovalGate

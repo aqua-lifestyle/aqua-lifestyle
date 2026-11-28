@@ -13,6 +13,9 @@ namespace AqualLifeStyle.Web.Tests
         public Task<bool> IsEnabledAsync(int tenantId) =>
             Task.FromResult(_tenant.Value == tenantId);
         public Task ValidateDestinationAsync(int tenantId, Guid destinationAreaId) => Task.CompletedTask;
+        public Task ValidateCompanyAdmissionAsync(int tenantId, int applicantCustomerId, Guid applicantAreaId,
+            int rootCustomerId, Guid rootAreaId) => _tenant.Value == tenantId ? Task.CompletedTask :
+                throw new InvalidOperationException("The synthetic tenant gate is disabled.");
         public IDisposable Enable(int tenantId)
         {
             var previous = _tenant.Value;
