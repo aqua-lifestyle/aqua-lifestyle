@@ -178,7 +178,7 @@ jobs:
           printf 'YOCO_RECEIVER54_ARTIFACT=%s\n' "$RUNNER_TEMP/aqua-yoco-receiver54" >> "$GITHUB_ENV"
           bash "$GITHUB_WORKSPACE/tools/operations/build-yoco-receiver54.sh" "$RUNNER_TEMP/aqua-yoco-receiver54"
       - name: Build M57-M60 receive-only artifact
-        if: matrix.shard == 'entity-framework-migrations'
+        if: matrix.shard == 'entity-framework-migrations' || matrix.shard == 'remainder'
         run: |
           set -euo pipefail
           printf 'YOCO_RECEIVER_M57_M60_ARTIFACT=%s\n' "$RUNNER_TEMP/aqua-yoco-receiver-m57-m60" >> "$GITHUB_ENV"
