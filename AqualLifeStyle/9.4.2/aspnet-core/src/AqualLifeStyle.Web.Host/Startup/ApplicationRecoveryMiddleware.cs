@@ -38,7 +38,7 @@ namespace AqualLifeStyle.Web.Host.Startup
         {
             var cutover = new YocoCutoverOptions(_configuration);
             if (cutover.Enabled)
-                context.Response.Headers["X-Aqua-Yoco-Receiver"] = cutover.CompatibilityReceiver ? "Schema54" : "FullV2";
+                context.Response.Headers["X-Aqua-Yoco-Receiver"] = YocoCutoverOptions.ReceiverProfile ?? "FullV2";
             if (AQGreenAccountBootstrap.IsEnabled(_configuration) &&
                 AQGreenAccountBootstrap.AllowsRoute(context.Request.Method, context.Request.Path.Value))
             {

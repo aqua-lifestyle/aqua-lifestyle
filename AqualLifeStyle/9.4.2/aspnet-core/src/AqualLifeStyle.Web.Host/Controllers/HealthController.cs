@@ -39,6 +39,7 @@ namespace AqualLifeStyle.Web.Host.Controllers
         private readonly IDataProtectionKeyStoreReadinessProbe _dataProtectionKeyStoreProbe;
         private readonly IYocoCutoverStore _cutoverStore;
         private readonly IYocoCutoverReleaseGate _cutoverReleaseGate;
+        private readonly YocoReceiptReadiness _receiptReadiness;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="HealthController"/> class.
@@ -55,7 +56,8 @@ namespace AqualLifeStyle.Web.Host.Controllers
             IAbpRedisCacheDatabaseProvider redisDatabaseProvider,
             IDataProtectionKeyStoreReadinessProbe dataProtectionKeyStoreProbe,
             IYocoCutoverStore cutoverStore = null,
-            IYocoCutoverReleaseGate cutoverReleaseGate = null)
+            IYocoCutoverReleaseGate cutoverReleaseGate = null,
+            YocoReceiptReadiness receiptReadiness = null)
         {
             _dbContextProvider = dbContextProvider;
             _environment = environment;
@@ -64,6 +66,7 @@ namespace AqualLifeStyle.Web.Host.Controllers
             _dataProtectionKeyStoreProbe = dataProtectionKeyStoreProbe;
             _cutoverStore = cutoverStore;
             _cutoverReleaseGate = cutoverReleaseGate;
+            _receiptReadiness = receiptReadiness;
         }
 
         /// <summary>
@@ -81,7 +84,7 @@ namespace AqualLifeStyle.Web.Host.Controllers
             var paymentAvailability = await GetPaymentAvailabilityAsync();
             var isHealthy = isDatabaseReachable &&
                 isDataProtectionKeyStoreReachable &&
-                isRedisReachable;
+                isRedisReachable && (!YocoCutoverOptions.IsM57M60Receiver || paymentAvailability == "Held");
             var aqGreenCommissioned = _configuration.GetValue<bool>("App:AQGreenV2:Commissioning:Enabled");
             var aqGreenReadiness = !aqGreenCommissioned ? "NotCommissioned" :
                 paymentAvailability == "Available" || paymentAvailability == "Held" ? "Ready" : "Unavailable";
@@ -116,6 +119,8 @@ namespace AqualLifeStyle.Web.Host.Controllers
 
         private async Task<string> GetPaymentAvailabilityAsync()
         {
+            if (YocoCutoverOptions.IsM57M60Receiver)
+                return _receiptReadiness != null && await _receiptReadiness.ReadAsync() != null ? "Held" : "Unavailable";
             var cutover = new YocoCutoverOptions(_configuration);
             if (!cutover.Enabled) return "NotCutoverGated";
             if (cutover.CompatibilityReceiver || !cutover.HasOperator ||

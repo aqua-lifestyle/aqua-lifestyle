@@ -9,6 +9,7 @@ using System.Net.Http.Headers;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Threading;
 using AqualLifeStyle.Configuration;
@@ -150,6 +151,30 @@ namespace AqualLifeStyle.Tests.WebHost
                 .StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
             var defaults = server.Services.GetRequiredService<IOptions<AuthenticationOptions>>().Value;
             defaults.DefaultAuthenticateScheme.ShouldBe("JwtBearer"); defaults.DefaultChallengeScheme.ShouldBe("JwtBearer");
+        }
+
+        [Fact]
+        public void Receiver_readiness_contract_reports_the_actual_published_host_assembly_digest()
+        {
+            var artifact = System.Environment.GetEnvironmentVariable("YOCO_RECEIVER_M57_M60_ARTIFACT");
+            artifact.ShouldNotBeNullOrWhiteSpace();
+            var assemblyPath = Path.Combine(artifact, "AqualLifeStyle.Web.Host.dll");
+            File.Exists(assemblyPath).ShouldBeTrue();
+            var digest = YocoReceiptReadiness.ComputeAssemblySha256(assemblyPath);
+            Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(assemblyPath))).ToLowerInvariant().ShouldBe(digest);
+
+            var response = DeploymentReadinessController.CreateReceiptReadinessResponse(
+                Revision, new YocoReceiptReadinessResult(digest, 57));
+            using var json = JsonDocument.Parse(JsonSerializer.Serialize(response, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+            var root = json.RootElement;
+            root.GetProperty("contract").GetString().ShouldBe("aqua.yoco-receipt-readiness");
+            root.GetProperty("version").GetInt32().ShouldBe(1);
+            root.GetProperty("status").GetString().ShouldBe("Ready");
+            root.GetProperty("mode").GetString().ShouldBe(YocoCutoverOptions.M57M60Receiver);
+            root.GetProperty("receiverAssemblySha256").GetString().ShouldBe(digest);
+            root.GetProperty("appliedMigrationCount").GetInt32().ShouldBe(57);
+            root.GetProperty("receiptStore").GetString().ShouldBe("ReadVerifiedAndWritable");
+            root.GetProperty("restrictedOperations").GetString().ShouldBe("ReceiptOnly");
         }
 
         [Theory]

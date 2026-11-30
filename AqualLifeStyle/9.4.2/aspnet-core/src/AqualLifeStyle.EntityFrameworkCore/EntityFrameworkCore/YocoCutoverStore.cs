@@ -113,6 +113,16 @@ namespace AqualLifeStyle.EntityFrameworkCore
                 throw new InvalidOperationException("YOCO_CUTOVER_REQUIRES_POSTGRES_TRANSACTION");
             await context.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY");
             var (state, _, control) = await LoadVerifiedStateAsync(context, shared: true);
+            if (YocoCutoverOptions.IsM57M60Receiver && (state.Events.Count + (control == null ? 0 : 1) > 10000 ||
+                !await context.Database.SqlQueryRaw<bool>("""
+                SELECT NOT pg_is_in_recovery()
+                   AND current_setting('default_transaction_read_only') = 'off'
+                   AND NOT row_security_active('public."AbpBackgroundJobs"'::regclass)
+                   AND has_table_privilege('public."AbpBackgroundJobs"', 'INSERT')
+                   AND has_table_privilege('public."AbpBackgroundJobs"', 'UPDATE')
+                   AND has_sequence_privilege(pg_get_serial_sequence('public."AbpBackgroundJobs"', 'Id'), 'USAGE') AS "Value"
+                """).SingleAsync()))
+                throw new InvalidOperationException("YOCO_RECEIPT_STORE_WRITE_CAPABILITY_UNVERIFIED");
             if (control != null)
             {
                 using var document = JsonDocument.Parse(control.JobArgs);
@@ -152,7 +162,8 @@ namespace AqualLifeStyle.EntityFrameworkCore
             const string independentRootMigration = "20261125202325_UseLiveEntryParticipationUniqueIndex";
             var migrations = context.Database.GetMigrations().ToArray();
             var ids = history.ToArray();
-            if (migrations.Length != 60 || migrations[54] != migration55 ||
+            if ((YocoCutoverOptions.IsM57M60Receiver && ids.Length < 57) ||
+                migrations.Length != 60 || migrations[54] != migration55 ||
                 migrations[55] != migration56 || migrations[56] != independentRootMigration ||
                 migrations[57] != "20261128123707_AddAQGreenAdministratorAdmission" ||
                 migrations[58] != "20261128142657_GuardAQGreenHistoricalReviewCancellation" ||
@@ -169,7 +180,7 @@ namespace AqualLifeStyle.EntityFrameworkCore
             var saved = control == null ? null : JsonSerializer.Deserialize<Control>(control.JobArgs);
             var s = new YocoCutoverSnapshot { Phase = control == null ? "Uninitialized" : saved?.Phase,
                 PhaseEvidence = saved?.Evidence ?? new(),
-                HasMigration55 = ids.Contains(migration55) };
+                HasMigration55 = ids.Contains(migration55), AppliedMigrationCount = ids.Length };
             if (!new[] { "Uninitialized", "ReceiveOnly", "Replay", "Normal" }.Contains(s.Phase))
                 throw new InvalidOperationException("YOCO_CUTOVER_PHASE_INVALID");
             foreach (var row in rows.Where(x => x.JobType == EventType))

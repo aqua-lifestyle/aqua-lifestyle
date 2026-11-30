@@ -16,9 +16,15 @@ RUN dotnet restore src/AqualLifeStyle.Web.Host/AqualLifeStyle.Web.Host.csproj \
     && dotnet restore src/AqualLifeStyle.Migrator/AqualLifeStyle.Migrator.csproj
 
 FROM restore AS publish
+ARG AQUA_API_ARTIFACT=FullV2
 COPY AqualLifeStyle/9.4.2/aspnet-core/ ./
-RUN dotnet publish src/AqualLifeStyle.Web.Host/AqualLifeStyle.Web.Host.csproj \
-      --configuration Release --no-restore --output /out/api \
+RUN case "$AQUA_API_ARTIFACT" in \
+      FullV2) set -- ;; \
+      M57-M60) set -- -p:DefineConstants=YOCO_CUTOVER_M57_M60 ;; \
+      *) exit 1 ;; \
+    esac \
+    && dotnet publish src/AqualLifeStyle.Web.Host/AqualLifeStyle.Web.Host.csproj \
+      --configuration Release --no-restore --output /out/api "$@" \
     && dotnet publish src/AqualLifeStyle.Migrator/AqualLifeStyle.Migrator.csproj \
       --configuration Release --no-restore --output /out/migrator
 
