@@ -184,7 +184,7 @@ jobs:
           printf 'YOCO_RECEIVER_M57_M60_ARTIFACT=%s\n' "$RUNNER_TEMP/aqua-yoco-receiver-m57-m60" >> "$GITHUB_ENV"
           source_root=$(mktemp -d "$RUNNER_TEMP/aqua-yoco-receiver-m57-m60-source.XXXXXXXX")
           trap 'rm -rf -- "$source_root"' EXIT
-          git archive "$GITHUB_SHA" | tar -x -C "$source_root"
+          git -C "$GITHUB_WORKSPACE" archive "$GITHUB_SHA" | tar -x -C "$source_root"
           receiver_project="$source_root/AqualLifeStyle/9.4.2/aspnet-core/src/AqualLifeStyle.Web.Host/AqualLifeStyle.Web.Host.csproj"
           dotnet restore "$receiver_project" -p:Configuration=Release
           dotnet publish "$receiver_project" \
