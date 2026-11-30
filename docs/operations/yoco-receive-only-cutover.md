@@ -7,6 +7,10 @@ accept this amendment independently before a separately authorized cutover.
 Existing owner-attested test classification and post-retirement conservation
 acceptance retain their distinct meanings. Automatic payouts remain disabled.
 
+The M57-M60 receiver uses the same inbox with a separately compiled marker. Its
+build selection, protected readiness, restart and revert sequence are in the
+[M57-M60 receiver runbook](yoco-m57-m60-receiver.md).
+
 ## Two artifacts, one durable inbox
 
 The compatibility receiver is built from the actual deployed revision

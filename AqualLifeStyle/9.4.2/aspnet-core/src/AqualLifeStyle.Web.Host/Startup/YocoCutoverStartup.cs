@@ -8,7 +8,9 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
-#if YOCO_CUTOVER_COMPAT
+#if YOCO_CUTOVER_M57_M60
+[assembly: YocoReceiverArtifact(YocoCutoverOptions.M57M60Receiver)]
+#elif YOCO_CUTOVER_COMPAT
 [assembly: YocoReceiverArtifact]
 #endif
 

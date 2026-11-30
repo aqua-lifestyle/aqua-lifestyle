@@ -18,13 +18,17 @@ namespace AqualLifeStyle.Configuration
         private sealed class Selection { public bool Enabled; public long Operator; }
         private static readonly ConditionalWeakTable<IConfiguration, Selection> Selections = new();
         public const string Prefix = "App:YocoCutover:";
+        public const string M57M60Receiver = "M57-M60";
+        public static string ReceiverProfile { get; } = Assembly.GetEntryAssembly()?
+            .GetCustomAttribute<YocoReceiverArtifactAttribute>()?.Profile;
+        public static bool IsM57M60Receiver => ReceiverProfile == M57M60Receiver;
         public bool CompatibilityReceiver { get; }
         public bool Enabled { get; }
         public long OperatorUserId { get; }
         public bool HasOperator => OperatorUserId > 0;
         public YocoCutoverOptions(IConfiguration configuration)
         {
-            CompatibilityReceiver = Assembly.GetEntryAssembly()?.GetCustomAttribute<YocoReceiverArtifactAttribute>() != null;
+            CompatibilityReceiver = ReceiverProfile != null;
             var selected = configuration[Prefix + "Enabled"];
             if (CompatibilityReceiver && selected != "true") throw new InvalidOperationException("YOCO_RECEIVER_MUST_REMAIN_ENABLED");
             if (selected != null && selected != "true" && selected != "false") throw new InvalidOperationException("YOCO_CUTOVER_SELECTION_INVALID");
@@ -51,11 +55,20 @@ namespace AqualLifeStyle.Configuration
             if (ApplicationRecoveryMode.IsEnabled(configuration)) throw new InvalidOperationException("YOCO_CUTOVER_REQUIRES_SEPARATE_RECEIVE_ONLY_MODE");
             if (CompatibilityReceiver && configuration.GetValue<bool>("App:FinancialOperations:Enabled"))
                 throw new InvalidOperationException("YOCO_RECEIVER_FINANCIAL_OPERATIONS_MUST_BE_HELD");
+            if (IsM57M60Receiver && (HasOperator || configuration.GetValue<bool>("App:WeeklyCommissions:Enabled") ||
+                configuration.GetValue<bool>("App:AQGreenV2:Commissioning:Enabled") ||
+                configuration.GetValue<bool>(RuntimeOperationGuards.VerificationEmailSetting)))
+                throw new InvalidOperationException("YOCO_M57_M60_RECEIVER_MUST_REMAIN_UNPINNED_AND_HELD");
         }
     }
 
     [AttributeUsage(AttributeTargets.Assembly)]
-    public sealed class YocoReceiverArtifactAttribute : Attribute { }
+    public sealed class YocoReceiverArtifactAttribute : Attribute
+    {
+        public YocoReceiverArtifactAttribute() : this("Schema54") { }
+        public YocoReceiverArtifactAttribute(string profile) => Profile = profile;
+        public string Profile { get; }
+    }
 
     public static class YocoCutoverDispatch
     {
@@ -161,6 +174,7 @@ namespace AqualLifeStyle.Configuration
     {
         public string Phase { get; set; } = "Uninitialized";
         public bool HasMigration55 { get; set; }
+        public int AppliedMigrationCount { get; set; }
         public List<YocoCutoverPhaseEvidence> PhaseEvidence { get; set; } = new();
         public List<YocoCutoverEvent> Events { get; } = new();
     }

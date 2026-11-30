@@ -177,6 +177,20 @@ jobs:
           set -euo pipefail
           printf 'YOCO_RECEIVER54_ARTIFACT=%s\n' "$RUNNER_TEMP/aqua-yoco-receiver54" >> "$GITHUB_ENV"
           bash "$GITHUB_WORKSPACE/tools/operations/build-yoco-receiver54.sh" "$RUNNER_TEMP/aqua-yoco-receiver54"
+      - name: Build M57-M60 receive-only artifact
+        if: matrix.shard == 'entity-framework-migrations' || matrix.shard == 'remainder'
+        run: |
+          set -euo pipefail
+          printf 'YOCO_RECEIVER_M57_M60_ARTIFACT=%s\n' "$RUNNER_TEMP/aqua-yoco-receiver-m57-m60" >> "$GITHUB_ENV"
+          source_root=$(mktemp -d "$RUNNER_TEMP/aqua-yoco-receiver-m57-m60-source.XXXXXXXX")
+          trap 'rm -rf -- "$source_root"' EXIT
+          git -C "$GITHUB_WORKSPACE" archive "$GITHUB_SHA" | tar -x -C "$source_root"
+          receiver_project="$source_root/AqualLifeStyle/9.4.2/aspnet-core/src/AqualLifeStyle.Web.Host/AqualLifeStyle.Web.Host.csproj"
+          dotnet restore "$receiver_project" -p:Configuration=Release
+          dotnet publish "$receiver_project" \
+            --configuration Release --no-restore \
+            --output "$RUNNER_TEMP/aqua-yoco-receiver-m57-m60" \
+            -p:DefineConstants=YOCO_CUTOVER_M57_M60 -m:1 -p:UseSharedCompilation=false
       - name: Test complete application shard
         run: |
           set -euo pipefail
