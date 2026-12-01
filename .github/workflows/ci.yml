@@ -598,7 +598,7 @@ jobs:
       - name: Build web tests
         run: dotnet build test/AqualLifeStyle.Web.Tests/AqualLifeStyle.Web.Tests.csproj --configuration Release --no-restore
       - name: Run transactional regressions on PostgreSQL
-        run: dotnet test test/AqualLifeStyle.Web.Tests/AqualLifeStyle.Web.Tests.csproj --configuration Release --no-build --filter "FullyQualifiedName~InternalAccountInvitation|FullyQualifiedName~WeeklyCommissionPostgreSqlApplicationPathTests|FullyQualifiedName~WeeklyCommissionProductionLikeE2ETests|FullyQualifiedName~AdminCommissionPayoutMutationPostgreSqlTests|(FullyQualifiedName~AQGreenPlacementV2ApprovalPostgreSqlTests&FullyQualifiedName!~D10)|FullyQualifiedName~AQGreenPlacementV2ProgressTests.EnabledV2Progress_RealPostgreSqlB4" --logger "trx;LogFileName=pg-regressions.trx" --results-directory TestResults
+        run: dotnet test test/AqualLifeStyle.Web.Tests/AqualLifeStyle.Web.Tests.csproj --configuration Release --no-build --filter "FullyQualifiedName~InternalAccountInvitation|FullyQualifiedName~WeeklyCommissionPostgreSqlApplicationPathTests|FullyQualifiedName~WeeklyCommissionProductionLikeE2ETests|FullyQualifiedName~AdminCommissionPayoutMutationPostgreSqlTests|(FullyQualifiedName~AQGreenPlacementV2ApprovalPostgreSqlTests&FullyQualifiedName!~D10)|FullyQualifiedName~AQGreenPlacementV2ProgressTests.EnabledV2Progress_RealPostgreSqlB4|FullyQualifiedName~AqGreenM58M60SqlMigrationPostgreSqlTests" --logger "trx;LogFileName=pg-regressions.trx" --results-directory TestResults
       - name: Verify the regressions really ran under PostgreSQL and were not skipped
         shell: bash
         run: |
@@ -635,6 +635,10 @@ jobs:
             || { echo "::error::Onyx payout mutation race did not execute its PostgreSQL body (missing marker)"; exit 1; }
           test -f "$REPRO_MARKER_DIR/aqgreen-v2-progress-pg.ran" \
             || { echo "::error::AQGreen B5.1 progress did not execute its PostgreSQL body (missing marker)"; exit 1; }
+          grep -qE '<UnitTestResult[^>]*testName="[^"]*ExactSql_ExecutesFromGenuineM57_RecoversAfterInterruptionAndFailedTransaction[^"]*"[^>]*outcome="Passed"' "$trx" \
+            || { echo "::error::AQGreen M58-M60 SQL rehearsal did not run and pass"; exit 1; }
+          test -f "$REPRO_MARKER_DIR/aqgreen-m58-m60-sql-pg.ran" \
+            || { echo "::error::AQGreen M58-M60 SQL rehearsal did not execute its PostgreSQL body (missing marker)"; exit 1; }
           if grep -qE 'outcome="(Failed|Error|Aborted|Skipped|NotExecuted)"' "$trx"; then
             echo "::error::test failures present in the PostgreSQL regression results"
             exit 1
