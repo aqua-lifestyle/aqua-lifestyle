@@ -9,6 +9,10 @@ using Castle.Services.Logging.SerilogIntegration;
 using Serilog;
 using Serilog.Formatting.Compact;
 using SerilogLog = Serilog.Log;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using AqualLifeStyle.EntityFrameworkCore;
+using AqualLifeStyle.Configuration;
 
 namespace AqualLifeStyle.Migrator
 {
@@ -33,6 +37,19 @@ namespace AqualLifeStyle.Migrator
                 : loggerConfiguration.WriteTo.Console().CreateLogger();
             try
             {
+                if (Array.Exists(args, argument => string.Equals(
+                        argument,
+                        AqGreenM58M60SqlMigration.CommandLineArgument,
+                        StringComparison.Ordinal)))
+                {
+                    if (args.Length != 1)
+                    {
+                        throw new ArgumentException("The AQGreen M58-M60 SQL command does not accept additional arguments.");
+                    }
+
+                    return RunAqGreenM58M60Sql();
+                }
+
                 using (var bootstrapper = AbpBootstrapper.Create<AqualLifeStyleMigratorModule>())
                 {
                     AqualLifeStyle.Configuration.ApplicationRecoveryMode.DenyBusinessOperation(
@@ -63,6 +80,30 @@ namespace AqualLifeStyle.Migrator
             {
                 SerilogLog.CloseAndFlush();
             }
+        }
+
+        private static int RunAqGreenM58M60Sql()
+        {
+            var configuration = AppConfigurations.Get(AppContext.BaseDirectory);
+            var connectionString = configuration[$"ConnectionStrings:{AqualLifeStyleConsts.ConnectionStringName}"];
+            if (string.IsNullOrWhiteSpace(connectionString))
+            {
+                throw new InvalidOperationException("The configured PostgreSQL connection string is required.");
+            }
+
+            var options = new DbContextOptionsBuilder<AqualLifeStyleDbContext>();
+            AqualLifeStyleDbContextConfigurer.Configure(options, connectionString);
+            using (var context = new AqualLifeStyleDbContext(options.Options))
+            {
+                AqGreenM58M60SqlMigration.RunAsync(
+                    context,
+                    Environment.GetEnvironmentVariable(AqGreenM58M60SqlMigration.ExpectedHostEnvironmentVariable),
+                    Environment.GetEnvironmentVariable(AqGreenM58M60SqlMigration.ExpectedDatabaseEnvironmentVariable))
+                    .GetAwaiter()
+                    .GetResult();
+            }
+
+            return 0;
         }
 
         private static void LoadEnvFile()
