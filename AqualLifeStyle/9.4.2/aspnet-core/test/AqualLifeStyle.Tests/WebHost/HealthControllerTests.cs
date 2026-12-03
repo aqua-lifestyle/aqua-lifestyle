@@ -417,6 +417,52 @@ namespace AqualLifeStyle.Tests.WebHost
         }
 
         [Theory]
+        [InlineData("Normal", 60, false, false, false, false, false, "Held")]
+        [InlineData("Replay", 60, false, false, false, false, false, "Held")]
+        [InlineData("Normal", 59, false, false, false, false, false, "Unavailable")]
+        [InlineData("Normal", 60, true, false, false, false, false, "Unavailable")]
+        [InlineData("Normal", 60, false, true, false, false, false, "Unavailable")]
+        [InlineData("Normal", 60, false, false, true, false, false, "Unavailable")]
+        [InlineData("Normal", 60, false, false, false, true, false, "Unavailable")]
+        [InlineData("Normal", 60, false, false, false, false, true, "Unavailable")]
+        public async Task HistoricalNormalRequiresExactM60AndExplicitReceiptOnlyHolds(string phase, int migrations,
+            bool commissioning, bool financial, bool commissions, bool missingPayoutHold, bool pinnedOperator, string availability)
+        {
+            using var connection = new SqliteConnection("DataSource=:memory:"); connection.Open();
+            using var context = CreateOpenSqliteContext(connection);
+            var provider = Substitute.For<IDbContextProvider<AqualLifeStyleDbContext>>();
+            provider.GetDbContextAsync().Returns(context);
+            var store = Substitute.For<IYocoCutoverStore>(); var release = Substitute.For<IYocoCutoverReleaseGate>();
+            var snapshot = new YocoCutoverSnapshot { Phase = phase, HasMigration55 = true, AppliedMigrationCount = migrations };
+            snapshot.PhaseEvidence.Add(new() { Phase = "Normal" });
+            if (phase != "Normal") snapshot.PhaseEvidence.Add(new() { Phase = phase });
+            store.ReadVerifiedSnapshotAsync().Returns(snapshot);
+            store.ReadOnlyAsync(Arg.Any<Func<Task>>()).Returns(call => call.Arg<Func<Task>>()());
+            release.VerifyHeldReadinessAsync().Returns(Task.FromException(new InvalidOperationException("D10_PINNED_INPUT_MISSING")));
+            var config = BuildConfiguration(null, new Dictionary<string, string>
+            {
+                [YocoCutoverOptions.Prefix + "Enabled"] = "true",
+                [YocoCutoverOptions.Prefix + "OperatorUserId"] = pinnedOperator ? "7" : null,
+                [RuntimeOperationGuards.FinancialSetting] = financial.ToString(),
+                ["App:WeeklyCommissions:Enabled"] = commissions.ToString(),
+                ["App:AutomaticPayouts:Enabled"] = missingPayoutHold ? null : "false",
+                ["App:AQGreenV2:Commissioning:Enabled"] = commissioning.ToString()
+            });
+            var action = await CreateController(provider, config, Substitute.For<IAbpRedisCacheDatabaseProvider>(),
+                cutoverStore: store, releaseGate: release).Get();
+            var body = action.Result.ShouldBeOfType<OkObjectResult>().Value.ShouldBeOfType<HealthCheckResponse>();
+            body.PaymentAvailability.ShouldBe(availability);
+            body.AQGreenOperationalReadiness.ShouldBe(commissioning ? "Unavailable" : "NotCommissioned");
+            body.ContractCapabilities.ShouldNotContain("aqgreen-flexible-joining-v1");
+            body.ContractCapabilities.ShouldNotContain("programme-approval-queue-v1");
+            body.ContractCapabilities.ShouldNotContain("direct-onyx-checkout-v1");
+            await release.Received(availability == "Held" ? 0 : 1).VerifyHeldReadinessAsync();
+            await release.DidNotReceive().VerifyAsync();
+            await store.DidNotReceive().EnterBusinessAsync();
+            await store.DidNotReceive().TransactAsync(Arg.Any<Func<YocoCutoverSnapshot, Task<bool>>>());
+        }
+
+        [Theory]
         [InlineData(null,"true")][InlineData("7","false")]
         public async Task ExplicitHoldCannotHideUnreadableCutoverStorage(string pinnedOperator,string financial)
         {

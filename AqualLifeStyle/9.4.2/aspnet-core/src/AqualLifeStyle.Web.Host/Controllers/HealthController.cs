@@ -125,7 +125,7 @@ namespace AqualLifeStyle.Web.Host.Controllers
             if (!cutover.Enabled) return "NotCutoverGated";
             if (cutover.CompatibilityReceiver || !cutover.HasOperator ||
                 !_configuration.GetValue<bool>(RuntimeOperationGuards.FinancialSetting))
-                return await GetVerifiedHoldAsync(requireSelectedAuthority: false);
+                return await GetVerifiedHoldAsync(cutover, requireSelectedAuthority: false);
             if (_cutoverStore == null || _cutoverReleaseGate == null) return "Unavailable";
             try
             {
@@ -143,11 +143,11 @@ namespace AqualLifeStyle.Web.Host.Controllers
             {
                 // A rejected lease alone proves no healthy hold. Independently
                 // establish readable, consistent pre-Normal state and authority.
-                return await GetVerifiedHoldAsync(requireSelectedAuthority: true);
+                return await GetVerifiedHoldAsync(cutover, requireSelectedAuthority: true);
             }
         }
 
-        private async Task<string> GetVerifiedHoldAsync(bool requireSelectedAuthority)
+        private async Task<string> GetVerifiedHoldAsync(YocoCutoverOptions cutover, bool requireSelectedAuthority)
         {
             try
             {
@@ -156,8 +156,17 @@ namespace AqualLifeStyle.Web.Host.Controllers
                 if (state == null || state.PhaseEvidence == null || !new[] { "Uninitialized", "ReceiveOnly", "Replay", "Normal" }.Contains(state.Phase)) return "Unavailable";
                 // A failed Normal qualification may never become a successful hold.
                 if (requireSelectedAuthority && (state.Phase == "Normal" || !state.HasMigration55)) return "Unavailable";
-                if (requireSelectedAuthority || _configuration.GetValue<bool>("App:AQGreenV2:Commissioning:Enabled") ||
-                    state.Phase == "Normal" || state.PhaseEvidence.Any(e => e.Phase == "Normal"))
+                var commissioningSelected = _configuration.GetValue<bool>("App:AQGreenV2:Commissioning:Enabled");
+                var hasNormalHistory = state.Phase == "Normal" || state.PhaseEvidence.Any(e => e.Phase == "Normal");
+                // At exact M60, an explicitly held, unpinned FullV2 receiver can
+                // verify receipt-only operation. Retained Normal evidence grants
+                // no D10 or business authority to this runtime.
+                if (hasNormalHistory && state.AppliedMigrationCount == 60 && !requireSelectedAuthority &&
+                    !cutover.CompatibilityReceiver && !cutover.HasOperator && !commissioningSelected &&
+                    IsExplicitlyHeld(RuntimeOperationGuards.FinancialSetting) &&
+                    IsExplicitlyHeld("App:WeeklyCommissions:Enabled") && IsExplicitlyHeld("App:AutomaticPayouts:Enabled"))
+                    return "Held";
+                if (requireSelectedAuthority || commissioningSelected || hasNormalHistory)
                 {
                     if (_cutoverReleaseGate == null) return "Unavailable";
                     await _cutoverStore.ReadOnlyAsync(() => _cutoverReleaseGate.VerifyHeldReadinessAsync());
@@ -166,6 +175,8 @@ namespace AqualLifeStyle.Web.Host.Controllers
             }
             catch { return "Unavailable"; }
         }
+
+        private bool IsExplicitlyHeld(string setting) => bool.TryParse(_configuration[setting], out var enabled) && !enabled;
 
         private string[] GetContractCapabilities(string paymentAvailability)
         {
