@@ -72,6 +72,8 @@ The receipt retains the identifiers and payload hash needed for idempotency/conf
 
 `INTEGRATED`, but not `PRODUCTION VERIFIED`: repository tests exercise signatures and payment processing. Real Yoco checkout/webhook delivery, provider occurrence semantics, retry signing, settlement, refund, dispute, and chargeback behaviour still require provider acceptance evidence.
 
+During the held FullV2 handoff, `/api/health` can report payments `Held` on verified M60 cutover storage with retained `Normal` history. This applies only with cutover enabled, no operator pin, no commissioning selection, and explicit financial, weekly commission, and automatic payout holds. Signed callbacks still enter the reconciliation inbox. `Held` does not verify the historical commissioning authority or authorize checkout, replay, placement, or financial writes. Selected commissioning and payment activation still require their existing D10 checks.
+
 ### Timestamp semantics
 
 `BLOCKED — PROVIDER EVIDENCE REQUIRED`
